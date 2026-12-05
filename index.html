@@ -638,7 +638,7 @@ main{padding:12px;padding-bottom:calc(42px + env(safe-area-inset-bottom,0px));}
 <script src="./planner-core.js"></script>
 <script src="./planner-safety.js"></script>
 <script type="module">
-try{await PlannerSafety.prepare('PWA 1.20.11');}
+try{await PlannerSafety.prepare('PWA 1.20.12');}
 catch(error){PlannerSafety.showFailure(error.message,{blocking:true});throw error;}
 const DATA_KEY='max-planner-v1';
 const RECUR_KEY='max-planner-recurring-v2';
@@ -659,8 +659,8 @@ const SAFETY_BACKUP_KEY_V32='max-planner-safety-pre-separate-drive-client-2026-1
 const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026-10-18';
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
-const VERSION=51;
-const APP_BUILD='PWA 1.20.11';
+const VERSION=52;
+const APP_BUILD='PWA 1.20.12';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -1399,6 +1399,43 @@ function applyWaiterRosterNov23Dec6V51(){
   return summary;
 }
 
+// Confirmed work roster, 7–20 December 2026. Times are local to the planner.
+const CONFIRMED_WORK_SHIFTS_DEC7_TO20_V52=[
+  ['2026-12-07','18:30','22:30'],['2026-12-09','18:30','23:00'],
+  ['2026-12-10','18:00','22:30'],['2026-12-11','18:30','22:30'],
+  ['2026-12-12','18:00','23:00'],['2026-12-13','18:30','22:30'],
+  ['2026-12-15','18:30','22:30'],['2026-12-16','18:30','22:30'],
+  ['2026-12-18','18:30','22:30'],['2026-12-19','18:30','22:30'],
+  ['2026-12-20','18:30','22:30']
+];
+function applyWorkRosterDec7To20V52(){
+  if(meta.workRosterDec7To20V52Applied) return;
+  const summary={added:0,skipped:0};
+  for(const [key,shiftStart,shiftEnd] of CONFIRMED_WORK_SHIFTS_DEC7_TO20_V52){
+    const day=dayData(key);
+    const startMin=minutes(shiftStart),endMin=minutes(shiftEnd);
+    const hasExistingShift=day.appts.some(a=>{
+      if(!a||a.autoWorkSupport||a.isGeneratedWorkSupport) return false;
+      const title=String(a.title||'').trim();
+      const isShift=a.subcategory==='shift'||/\b(waiter|work shift|shift)\b/i.test(title)||
+        (a.who==='work'&&/^work$/i.test(title));
+      if(!isShift) return false;
+      const start=minutes(normalizeTime(a.start)),end=minutes(normalizeTime(a.end));
+      return (start===startMin&&end===endMin)||
+        (a.status!=='cancelled'&&start<endMin&&end>startMin);
+    });
+    if(hasExistingShift){summary.skipped++;continue;}
+    day.appts.push({
+      id:uid('a'),start:shiftStart,end:shiftEnd,title:'Work',
+      who:'work',category:'work',subcategory:'shift',colorKey:'auto',
+      status:'pending',source:'confirmed-work-roster-dec7-to20-2026'
+    });
+    summary.added++;
+  }
+  meta.workRosterDec7To20V52Applied=true;
+  meta.workRosterDec7To20V52Summary=summary;
+}
+
 // Important job interview confirmed via Calendly for 6 Oct 2026.
 if(!meta.inmoInterviewOct6Applied){
   const dd=dayData('2026-10-06');
@@ -1469,6 +1506,7 @@ function runStartupMaintenance(){
     applyTravelBreakfastV49();
     applyWorkRosterNov9To22V50();
     applyWaiterRosterNov23Dec6V51();
+    applyWorkRosterDec7To20V52();
     syncAllWorkSupportBlocks();
     if(!save()){
       data=originalData;meta=originalMeta;

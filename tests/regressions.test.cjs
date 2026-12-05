@@ -917,3 +917,59 @@ test('if saving new shifts fails, old appointments and migration markers stay un
   assert.equal(env.api.getState().meta.waiterRosterNov23Dec6V51Applied,undefined);
   assert.ok(env.document.getElementById('storageWarning'));
 });
+
+test('December 7–20 roster shows exactly 11 shifts with the assigned times and start-dependent work support',async()=>{
+  const roster={
+    '2026-12-07':['18:30','22:30'],'2026-12-09':['18:30','23:00'],
+    '2026-12-10':['18:00','22:30'],'2026-12-11':['18:30','22:30'],
+    '2026-12-12':['18:00','23:00'],'2026-12-13':['18:30','22:30'],
+    '2026-12-15':['18:30','22:30'],'2026-12-16':['18:30','22:30'],
+    '2026-12-18':['18:30','22:30'],'2026-12-19':['18:30','22:30'],
+    '2026-12-20':['18:30','22:30']
+  };
+  const env=await app();env.api.runStartupMaintenance();
+  const state=json(env.api.getState()),source='confirmed-work-roster-dec7-to20-2026';
+  assert.deepEqual(Object.keys(state.data).filter(k=>state.data[k].appts.some(a=>a.source===source)).sort(),Object.keys(roster));
+  assert.deepEqual(state.meta.workRosterDec7To20V52Summary,{added:11,skipped:0});
+  for(const [key,[start,end]] of Object.entries(roster)){
+    const visible=json(env.api.mergedAppts(key));
+    assert.deepEqual(visible.filter(a=>a.source===source).map(a=>[a.start,a.end,a.who,a.category,a.subcategory]),[[start,end,'work','work','shift']]);
+    const [prepStart,commuteStart]=start==='18:00'?['17:00','17:30']:['17:30','18:00'];
+    assert.equal(visible.filter(a=>a.title==='Get ready for work'&&a.start===prepStart&&a.end===commuteStart).length,1,key);
+    assert.equal(visible.filter(a=>a.title==='Drive to work'&&a.start===commuteStart&&a.end===start).length,1,key);
+  }
+  const reloaded=await app(storageFor(state));reloaded.api.runStartupMaintenance();
+  assert.equal(Object.values(json(reloaded.api.getState()).data).flatMap(d=>d.appts).filter(a=>a.source===source).length,11);
+});
+
+test('December roster preserves exact, cancelled and edited shifts and keeps a removed shift removed',async()=>{
+  const exact={id:'exact',title:'Work',who:'work',subcategory:'shift',start:'18:30',end:'22:30',status:'completed',notes:'Keep exact notes'};
+  const cancelled={...exact,id:'cancelled',end:'23:00',status:'cancelled'};
+  const edited={...exact,id:'edited',start:'18:15',end:'22:00',status:'pending'};
+  const seed={data:{
+    '2026-12-07':{appts:[exact],todos:[{id:'mytask',text:'My task'}],noteItems:[]},
+    '2026-12-09':{appts:[cancelled],todos:[],noteItems:[]},
+    '2026-12-10':{appts:[edited],todos:[],noteItems:[]}
+  },recurring:[],meta:{disabledDefaults:[],waiterRosterNov23Dec6V51Applied:true}};
+  const env=await app(storageFor(seed));env.api.runStartupMaintenance();
+  const after=json(env.api.getState()),source='confirmed-work-roster-dec7-to20-2026';
+  assert.deepEqual(after.meta.workRosterDec7To20V52Summary,{added:8,skipped:3});
+  for(const [day,old] of [['07',exact],['09',cancelled],['10',edited]]){
+    const appts=after.data['2026-12-'+day].appts;
+    const kept=appts.find(a=>a.id===old.id);
+    for(const [key,value] of Object.entries(old))assert.equal(kept[key],value);
+    assert.ok(!appts.some(a=>a.source===source));
+  }
+  assert.equal(after.data['2026-12-07'].todos[0].text,'My task');
+  after.data['2026-12-11'].appts=after.data['2026-12-11'].appts.filter(a=>a.source!==source);
+  const reopened=await app(storageFor(after));reopened.api.runStartupMaintenance();
+  assert.ok(!reopened.api.getState().data['2026-12-11'].appts.some(a=>a.source===source));
+});
+
+test('December roster and migration marker roll back if device storage cannot be saved',async()=>{
+  const env=await app(storageFor(existing())),before=json(env.api.getState());
+  env.localStorage.fail=key=>key==='max-planner-v1';
+  env.api.runStartupMaintenance();
+  assert.deepEqual(json(env.api.getState()),before);
+  assert.equal(env.api.getState().meta.workRosterDec7To20V52Applied,undefined);
+});
