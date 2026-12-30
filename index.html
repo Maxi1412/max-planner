@@ -547,6 +547,7 @@ main{padding:12px;padding-bottom:calc(42px + env(safe-area-inset-bottom,0px));}
     <button id="maxCalendarSyncBtn">Sync My Google Calendar</button>
     <button id="maxCalendarDisconnectBtn">Disconnect My Google Calendar</button>
     <div id="maxCalendarStatus" class="pwaMeta" role="status" aria-live="polite">My Google Calendar: not connected</div>
+    <div id="maxDirectFeedStatus" class="pwaMeta" role="status"></div>
     <button id="driveBackupConnectBtn">Connect My Google Drive</button>
     <button id="driveBackupNowBtn">Back up to Google Drive now</button>
     <button id="driveBackupDisconnectBtn">Disconnect My Google Drive</button>
@@ -664,7 +665,7 @@ const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
 const VERSION=53;
-const APP_BUILD='PWA 1.20.16';
+const APP_BUILD='PWA 1.20.17';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -2655,6 +2656,9 @@ function updateMaxCalendarStatus(message){
   if(!el)return;
   const cfg=meta.maxGoogleCalendar||{};
   if(message){el.textContent=message;return;}
+  if(meta.maxDirectFeed?.capturedAt&&window.MaxPlannerDirectFeed?.isConfigured()&&localStorage.getItem('max-direct-feed-paused-v1')!=='true'){
+    el.textContent='✓ Personal appointments sync automatically · '+new Date(meta.maxDirectFeed.capturedAt).toLocaleString();return;
+  }
   if(!cfg.connected){el.textContent='My Google Calendar: not connected';return;}
   if(!getMaxGoogleToken()){
     el.textContent='Your imported appointments are saved · reconnect My Google Calendar to resume syncing';return;
@@ -2767,6 +2771,45 @@ function applyMaxGoogleCalendarEvents(result){
   if(!saved)throw new Error('Your calendar was read, but saving on this device failed. Download a recovery backup before closing.');
   return merged.total;
 }
+// Authenticated encrypted snapshots use the same merge and stable event IDs as the live calendar.
+window.MaxPlannerDirectAppointments=Object.freeze({
+  apply(snapshot,{force=false}={}){
+    const stamp=Date.parse(snapshot?.capturedAt||'');
+    const account=String(snapshot?.accountId||'');
+    const date=/^\d{4}-\d{2}-\d{2}$/;
+    if(snapshot?.version!==1||!Number.isFinite(stamp)||!account||account.toLowerCase()===MUM_GOOGLE_EMAIL.toLowerCase()||
+       (meta.maxGoogleCalendar?.accountId&&account.toLowerCase()!==meta.maxGoogleCalendar.accountId.toLowerCase())||
+       (meta.maxDirectFeed?.accountId&&account.toLowerCase()!==meta.maxDirectFeed.accountId.toLowerCase())||
+       !date.test(snapshot.minKey||'')||!date.test(snapshot.maxKey||'')||snapshot.minKey>snapshot.maxKey||
+       !Array.isArray(snapshot.items)||snapshot.items.length>5000||
+       snapshot.items.some(ev=>!ev||typeof ev.id!=='string'||(!ev.start?.date&&!ev.start?.dateTime&&ev.status!=='cancelled')))
+      throw new Error('Unexpected private personal calendar snapshot');
+    const prior=Date.parse(meta.maxDirectFeed?.capturedAt||'');
+    const live=Date.parse(meta.maxGoogleCalendar?.lastSync||'');
+    if((Number.isFinite(prior)&&(stamp<prior||(!force&&stamp===prior)))||(Number.isFinite(live)&&stamp<live))
+      return {total:meta.maxDirectFeed?.total||0,skippedStale:true};
+    const result={accountId:account,minKey:snapshot.minKey,maxKey:snapshot.maxKey,calendars:[{id:account}],
+      items:snapshot.items.map(ev=>({...ev,_calendarId:account,_calendarSummary:'Personal calendar',_calendarAccessRole:'owner'}))};
+    const oldData=data,oldMeta=meta;
+    const workDays=new Set(Object.keys(data).filter(key=>(data[key].appts||[]).some(a=>a.source===MAX_GOOGLE_SOURCE&&a.googleWorkShift)));
+    const merged=mergePersonalGoogleCalendar(result);
+    data=merged.data;
+    for(const key of Object.keys(data))if(workDays.has(key)||(data[key].appts||[]).some(a=>a.source===MAX_GOOGLE_SOURCE&&a.googleWorkShift))ensureWorkSupportBlocksForDay(key);
+    meta={...meta,maxDirectFeed:{accountId:account,capturedAt:snapshot.capturedAt,total:merged.total,lastSync:new Date().toISOString()}};
+    try{if(!save())throw new Error('Private calendar save failed');}catch(e){data=oldData;meta=oldMeta;throw e;}
+    render();updateMaxCalendarStatus();
+    return {total:merged.total,imported:merged.imported,linked:merged.linked,updated:merged.updated};
+  }
+});
+async function manualMaxCalendarSync(){
+  if(window.MaxPlannerDirectFeed?.isConfigured()){
+    localStorage.removeItem('max-direct-feed-paused-v1');
+    const result=await window.MaxPlannerDirectFeed.refresh({force:true});
+    if(result)return result;
+    if(!getMaxGoogleToken())return;
+  }
+  return syncMaxGoogleCalendar({interactive:true});
+}
 async function syncMaxGoogleCalendar({interactive=false}={}){
   if(maxGoogleSyncInProgress||maxGoogleHandoffInProgress)return;
   if(!meta.maxGoogleCalendar?.connected){
@@ -2824,6 +2867,7 @@ async function consumeMaxGoogleCalendarHandoff(){
   }finally{maxGoogleHandoffInProgress=false;}
 }
 function disconnectMaxGoogleCalendar(){
+  localStorage.setItem('max-direct-feed-paused-v1','true');
   ++maxGoogleGeneration;
   persistMaxGoogleToken('',0);
   clearInterval(maxGoogleSyncTimer);maxGoogleSyncTimer=null;
@@ -3689,7 +3733,7 @@ async function manualMumCalendarSync(){
 document.getElementById('googleCalendarSyncBtn').onclick=()=>manualMumCalendarSync().catch(()=>{});
 document.getElementById('googleCalendarDisconnectBtn').onclick=()=>disconnectMumGoogleCalendar();
 document.getElementById('maxCalendarConnectBtn').onclick=openMaxGoogleCalendarBridge;
-document.getElementById('maxCalendarSyncBtn').onclick=()=>syncMaxGoogleCalendar({interactive:true}).catch(()=>{});
+document.getElementById('maxCalendarSyncBtn').onclick=()=>manualMaxCalendarSync().catch(()=>{});
 document.getElementById('maxCalendarDisconnectBtn').onclick=disconnectMaxGoogleCalendar;
 document.getElementById('driveBackupConnectBtn').onclick=()=>enableDriveBackup();
 document.getElementById('driveBackupNowBtn').onclick=()=>manualDriveBackup();
@@ -3796,6 +3840,7 @@ setTimeout(resumeDriveBackupIfAuthorized,1050);
 runWhenIdle(()=>prepareDriveSignIn(),1600);
 </script>
 <script src="./mum-private-calendar.js"></script>
+<script src="./max-direct-feed.js"></script>
 <script src="./mum-samsung-local-import.js"></script>
 </body>
 </html>
