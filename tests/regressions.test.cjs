@@ -1317,3 +1317,43 @@ test('marked work shifts migrate old personal imports, preserve explicit classif
   assert.equal(kept.who,'mine');assert.equal(kept.category,'general');
   assert.equal(env.api.getState().data[key].appts.filter(x=>x.autoWorkSupport).length,0);
 });
+
+test('direct encrypted appointment envelope decrypts on standard WebCrypto and rejects wrong key and tampering',async()=>{
+  const crypto=require('node:crypto'),{encrypt}=require('../scripts/encrypt-max-direct-feed.cjs'),{decrypt}=require('../max-direct-feed.js');
+  const hex='42'.repeat(32),order=BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+  const digest=crypto.createHmac('sha256',Buffer.from(hex,'hex')).update('Max Planner direct feed private key v1').digest('hex');
+  const ecdh=crypto.createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.from(((BigInt('0x'+digest)%(order-1n))+1n).toString(16).padStart(64,'0'),'hex'));
+  const raw=ecdh.getPublicKey();
+  const pub={version:1,curve:'P-256',x:raw.subarray(1,33).toString('base64url'),y:raw.subarray(33).toString('base64url')};
+  const snapshot={version:1,accountId:'test@example.test',capturedAt:'2026-12-30T12:00:00Z',items:[{summary:'Private appointment test'}]};
+  const envelope=encrypt(snapshot,pub);
+  assert.ok(!JSON.stringify(envelope).includes('Private appointment test'));
+  assert.ok(!JSON.stringify(envelope).includes(hex));
+  assert.deepEqual(await decrypt(envelope,hex,crypto.webcrypto.subtle),snapshot);
+  await assert.rejects(decrypt(envelope,'43'.repeat(32),crypto.webcrypto.subtle));
+  const corrupted=Buffer.from(envelope.ciphertext,'base64url');corrupted[0]^=1;
+  await assert.rejects(decrypt({...envelope,ciphertext:corrupted.toString('base64url')},hex,crypto.webcrypto.subtle));
+});
+
+test('direct encrypted personal snapshots import work and appointments once, preserve Mum and local details, skip stale data and reject Mum payload',async()=>{
+  const env=await app(),account='owner@example.test',date='2027-01-08';
+  const dateTime=(h,m)=>new Date(2027,0,8,h,m).toISOString();
+  const originalMum={id:'my-mum',who:'mum',title:'Mum test',start:'09:30',end:'11:30'};
+  const originalLocal={id:'local',who:'mine',title:'Private appointment',start:'10:30',end:'11:00',notes:'Keep my notes',flag:true,status:'pending'};
+  env.api.setState({data:{[date]:{appts:[originalMum,originalLocal],todos:[],noteItems:[]}},meta:{},recurring:[]});
+  const snapshot={version:1,accountId:account,minKey:'2026-09-01',maxKey:'2027-12-30',capturedAt:'2026-12-30T12:00:00Z',items:[
+    {id:'private-test',summary:'Private appointment',start:{dateTime:dateTime(10,30)},end:{dateTime:dateTime(11,0)}},
+    {id:'work-test',summary:'Work',description:'Max Planner source: Connecteam roster',start:{dateTime:dateTime(18,30)},end:{dateTime:dateTime(22,30)}}]};
+  const first=env.context.MaxPlannerDirectAppointments.apply(snapshot);
+  const next=env.context.MaxPlannerDirectAppointments.apply(snapshot,{force:true});
+  assert.equal(first.total,2);assert.equal(next.total,2);
+  const appts=env.api.getState().data[date].appts;
+  assert.equal(appts.filter(a=>a.googleEventId==='private-test').length,1);
+  assert.equal(appts.find(a=>a.googleEventId==='private-test').id,'local');
+  assert.equal(appts.find(a=>a.googleEventId==='private-test').notes,'Keep my notes');
+  assert.equal(appts.find(a=>a.googleEventId==='work-test').who,'work');
+  assert.equal(appts.find(a=>a.id==='my-mum').title,'Mum test');
+  assert.equal(env.context.MaxPlannerDirectAppointments.apply({...snapshot,capturedAt:'2026-12-29T12:00:00Z',items:[]},{force:true}).skippedStale,true);
+  assert.throws(()=>env.context.MaxPlannerDirectAppointments.apply({...snapshot,accountId:'martina.orihuela@gmail.com'}));
+});
