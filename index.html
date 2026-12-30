@@ -664,7 +664,7 @@ const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
 const VERSION=53;
-const APP_BUILD='PWA 1.20.13';
+const APP_BUILD='PWA 1.20.14';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -1610,7 +1610,7 @@ function renderMonth(){
       const p=document.createElement('div');
       p.className='preview '+appointmentVisualClass(a)+' '+(a.status||'');
       const mark=(a.status==='completed'?'✓ ':a.status==='cancelled'?'✕ ':'')+(a.flag?'★ ':'');
-      p.innerHTML=`<span class="previewTitle">${mark}${escapeHtml(a.title)}${appointmentRoleSuffix(a)}</span><span class="previewTime">${timeRange(a)}</span>`;
+      p.innerHTML=`<span class="previewTitle">${mark}${escapeHtml(appointmentDisplayTitle(a))}${appointmentRoleSuffix(a)}</span><span class="previewTime">${timeRange(a)}</span>`;
       card.appendChild(p);
     });
     const noteCount=recurringNotes(key).length;
@@ -1654,7 +1654,7 @@ function renderWeek(){
       const x=document.createElement('div');x.className='weekAppt '+appointmentVisualClass(a)+' '+(a.status||'');
       const mark=(a.status==='completed'?'✓ ':a.status==='cancelled'?'✕ ':'')+(a.flag?'★ ':'');
       const userNote=appointmentUserNote(a);
-      x.innerHTML=`<span class="wkTitle">${mark}${escapeHtml(a.title)}${appointmentRoleSuffix(a)}</span><span class="wkTime">${timeRange(a)}</span>${userNote?'<span class="wkNote">'+escapeHtml(userNote)+'</span>':''}`;
+      x.innerHTML=`<span class="wkTitle">${mark}${escapeHtml(appointmentDisplayTitle(a))}${appointmentRoleSuffix(a)}</span><span class="wkTime">${timeRange(a)}</span>${userNote?'<span class="wkNote">'+escapeHtml(userNote)+'</span>':''}`;
       attachLongPress(x,()=>appointmentActions(a,key),()=>editAppointment(a,key));
       sec.appendChild(x);
     });
@@ -1699,7 +1699,7 @@ function renderDay(){
       if(a.who==='mum'){ap.style.width='50%';ap.style.marginLeft='auto';}
       const mark=a.flag?'★ ':'';
       const userNote=appointmentUserNote(a);
-      ap.innerHTML=`<span class="apptMain"><span class="apptTitle">${mark}${escapeHtml(a.title)}${appointmentRoleSuffix(a)}</span><span class="apptTime">${timeRange(a)}</span>${userNote?'<span class="apptNote">'+escapeHtml(userNote)+'</span>':''}${a.expenseLink?'<span class="apptExpense">'+escapeHtml(expenseCalendarLine(a.expenseLink))+'</span>':''}</span>${statusMark(a)}`;
+      ap.innerHTML=`<span class="apptMain"><span class="apptTitle">${mark}${escapeHtml(appointmentDisplayTitle(a))}${appointmentRoleSuffix(a)}</span><span class="apptTime">${timeRange(a)}</span>${userNote?'<span class="apptNote">'+escapeHtml(userNote)+'</span>':''}${a.expenseLink?'<span class="apptExpense">'+escapeHtml(expenseCalendarLine(a.expenseLink))+'</span>':''}</span>${statusMark(a)}`;
       attachLongPress(ap,()=>appointmentActions(a,key),()=>editAppointment(a,key));
       b.appendChild(ap);
     });
@@ -1776,7 +1776,7 @@ function renderSpanningAppointments(appts,key,slots,hours=VISUAL_HOURS){
     ap.style.left=`calc(${laneStart+(pos.col/pos.cols)*laneWidth}% + ${pos.col?gap/2:0}px)`;
     ap.style.width=`calc(${laneWidth/pos.cols}% - ${pos.cols>1?gap/2:0}px)`;
     const userNote=appointmentUserNote(a);
-    ap.innerHTML=`<span class="spanMain"><strong>${a.flag?'★ ':''}${escapeHtml(a.title)}${appointmentRoleSuffix(a)}</strong><span class="spanDuration">${timeRange(a)}</span>${userNote?'<span class="apptNote">'+escapeHtml(userNote)+'</span>':''}${a.expenseLink?'<span class="apptExpense">'+escapeHtml(expenseCalendarLine(a.expenseLink))+'</span>':''}</span>${statusMark(a)}`;
+    ap.innerHTML=`<span class="spanMain"><strong>${a.flag?'★ ':''}${escapeHtml(appointmentDisplayTitle(a))}${appointmentRoleSuffix(a)}</strong><span class="spanDuration">${timeRange(a)}</span>${userNote?'<span class="apptNote">'+escapeHtml(userNote)+'</span>':''}${a.expenseLink?'<span class="apptExpense">'+escapeHtml(expenseCalendarLine(a.expenseLink))+'</span>':''}</span>${statusMark(a)}`;
     attachLongPress(ap,()=>appointmentActions(a,key),()=>editAppointment(a,key));
     layer.appendChild(ap);
   });
@@ -2244,10 +2244,18 @@ function googleEventToAppointment(ev,source=GOOGLE_SYNC_SOURCE){
       end=Number.isNaN(ed.getTime())?'':(localIsoDateFromDate(ed)===key?localTimeFromDate(ed):'23:45');
     }else end='';
   }else return null;
+  // Shared read-only calendars can return a time block without event details.
+  // Never invent a title; distinguish confirmed private redaction from missing metadata.
+  const summary=typeof ev.summary==='string'?ev.summary.trim():'';
+  const restrictedRole=['reader','freeBusyReader','writerWithoutPrivateAccess'].includes(String(ev._calendarAccessRole||''));
+  const privatePlaceholder=/^(?:busy|private|private event|private appointment)$/i.test(summary);
+  const hiddenByPrivacy=ev.visibility==='private'&&(!summary||(restrictedRole&&privatePlaceholder));
+  const detailsState=hiddenByPrivacy?'private':summary?'available':'unavailable';
+  const title=detailsState==='private'?'Private appointment':summary||'Google appointment (details unavailable)';
   const noteParts=[];
   if(allDay) noteParts.push('All-day Google Calendar event');
-  if(ev.location) noteParts.push('Location: '+ev.location);
-  if(ev.description) noteParts.push(String(ev.description).trim());
+  if(!hiddenByPrivacy&&ev.location) noteParts.push('Location: '+ev.location);
+  if(!hiddenByPrivacy&&ev.description) noteParts.push(String(ev.description).trim());
   return {
     key,
     appt:{
@@ -2260,7 +2268,9 @@ function googleEventToAppointment(ev,source=GOOGLE_SYNC_SOURCE){
       googleHtmlLink:String(ev.htmlLink||''),
       source,
       start,end,
-      title:String(ev.summary||'Google Calendar appointment'),
+      title,
+      googleDetailsState:detailsState,
+      googleVisibility:String(ev.visibility||''),
       who:source===MAX_GOOGLE_SOURCE?'mine':'mum',
       category:'general',
       subcategory:'general',
@@ -2336,7 +2346,7 @@ async function fetchGoogleCalendarEvents(accessToken){
         showDeleted:'true',
         orderBy:'startTime',
         maxResults:'2500',
-        fields:'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink)'
+        fields:'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink,visibility)'
       });
       if(pageToken) params.set('pageToken',pageToken);
       const res=await fetchPlannerApi('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(cal.id)+'/events?'+params.toString(),{
@@ -2353,7 +2363,7 @@ async function fetchGoogleCalendarEvents(accessToken){
         break;
       }
       const json=await res.json();
-      calendarItems.push(...(json.items||[]).map(ev=>({...ev,_calendarId:cal.id,_calendarSummary:cal.summary||''})));
+      calendarItems.push(...(json.items||[]).map(ev=>({...ev,_calendarId:cal.id,_calendarSummary:cal.summary||'',_calendarAccessRole:cal.accessRole||''})));
       pageToken=json.nextPageToken||'';
     }while(pageToken);
     if(calendarOk){syncedCalendars.push(cal);items.push(...calendarItems);}
@@ -2679,7 +2689,7 @@ async function fetchMaxGoogleCalendarEvents(accessToken,expectedId='',knownPrima
     const params=new URLSearchParams({
       timeMin:min.toISOString(),timeMax:max.toISOString(),singleEvents:'true',
       showDeleted:'true',orderBy:'startTime',maxResults:'2500',
-      fields:'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink)'
+      fields:'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink,visibility)'
     });
     if(pageToken)params.set('pageToken',pageToken);
     const res=await fetchPlannerApi('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(primary.id)+'/events?'+params.toString(),{
@@ -2689,7 +2699,7 @@ async function fetchMaxGoogleCalendarEvents(accessToken,expectedId='',knownPrima
     if(!res.ok) throw new Error('Your Google Calendar could not be read ('+res.status+'). Existing appointments were kept.');
     const json=await res.json();
     if(!Array.isArray(json.items)) throw new Error('Incomplete Google Calendar response. Existing appointments were kept.');
-    items.push(...json.items.map(ev=>({...ev,_calendarId:primary.id,_calendarSummary:primary.summary||''})));
+    items.push(...json.items.map(ev=>({...ev,_calendarId:primary.id,_calendarSummary:primary.summary||'',_calendarAccessRole:primary.accessRole||''})));
     pageToken=json.nextPageToken||'';
   }while(pageToken);
   return {items,calendars:[{id:primary.id,summary:primary.summary||'',primary:true}],minKey:localIsoDateFromDate(min),maxKey:localIsoDateFromDate(max),accountId:String(primary.id)};
@@ -2937,10 +2947,17 @@ let financePickerFilter='all';
 function moneyEUR(n){
   return new Intl.NumberFormat('en-IE',{style:'currency',currency:'EUR'}).format(Number(n||0));
 }
+function appointmentDisplayTitle(a){
+  // Handle old cached generic imports before the next successful Google sync.
+  if(a?.source?.startsWith('google-calendar-')&&!a.googleDetailsState&&!a.googleLocalOverrides?.title&&a.title==='Google Calendar appointment')
+    return 'Google appointment (details unavailable)';
+  return String(a?.title||'');
+}
 function appointmentUserNote(a){
   const note=String(a?.notes||'').split('\n').map(line=>line.trim()).filter(Boolean).filter(line=>!/^Linked (?:expense|income):\s*/i.test(line)).join(' · ');
   const state=a?.googleSyncState?'No longer in Google Calendar · kept in Planner':'';
-  return [note,state].filter(Boolean).join(' · ');
+  const privacy=a?.googleDetailsState==='private'?'Google hides private details':'';
+  return [note,privacy,state].filter(Boolean).join(' · ');
 }
 function financeType(link){
   return String(link?.type||'expense')==='income'?'income':'expense';
@@ -3312,7 +3329,7 @@ function appointmentActions(a,key){
   if(!a.isRecurring&&!a.isDefault) actions.push({label:'Edit appointment',fn:()=>openAppointmentModal(a,key)});
   if(a.isRecurring) actions.push({label:'Edit recurring series',fn:()=>{const r=recurring.find(x=>x.id===a.seriesId);if(r)openRecurringEditor(r);}});
   if(!a.isDefault) actions.push({label:'Delete',cls:'bad',fn:()=>deleteAppointment(a,key)});
-  showActions(a.title,actions);
+  showActions(appointmentDisplayTitle(a),actions);
 }
 function notCompletedActions(a,key){
   showActions('Not completed',[{label:'Reschedule',fn:()=>rescheduleAppointment(a,key)},{label:'Cancel appointment',cls:'bad',fn:()=>setAppointmentStatus(a,key,'cancelled')},{label:'Leave as pending',fn:()=>setAppointmentStatus(a,key,'pending')}]);
@@ -3535,7 +3552,7 @@ function buildPrintWeek(){
           const done=a.status==='completed'?'✓ ':'';
           const star=a.flag?'★ ':'';
           if(a.who==='mum'){
-            cell+=`<div class="printEntry mum ${a.status||''}">${done}${star}<b>MUM — ${escapeHtml(a.title)}</b><span class="printTime">${timeRange(a)}</span></div>`;
+            cell+=`<div class="printEntry mum ${a.status||''}">${done}${star}<b>MUM — ${escapeHtml(appointmentDisplayTitle(a))}</b><span class="printTime">${timeRange(a)}</span></div>`;
           }else if(a.who==='work'){
             cell+=`<div class="printEntry ${a.status||''}">${done}<b>MAX WORK</b><span class="printTime">${timeRange(a)}</span></div>`;
           }

@@ -2,6 +2,12 @@
 
 Phone-first calendar PWA for Max and Mum. Published from `main` through GitHub Pages.
 
+## PWA 1.20.14 — shared calendar details
+
+- A shared Google Calendar with read-only permissions may return private events with the time but no title or description. Verified privacy restrictions are shown as **Private appointment**, with a short explanation. Missing titles without a verified privacy restriction are separately labelled **Google appointment (details unavailable)**.
+- The Google Calendar request now includes event visibility; names and details that Google actually makes available still appear normally. Existing generic entries are clarified before resync; a later authorized title updates the same event without creating duplicates. Local custom titles and notes remain editable and preserved.
+- To share the real title, the calendar owner can change the specific event's visibility to Default visibility (not Public), if appropriate. The app does not change Google sharing settings or read beyond existing authorization. No event content is embedded in this release.
+
 ## PWA 1.20.13 — personal Google Calendar sync
 
 - In the Planner menu, select **Connect My Google Calendar (Max)**, choose your own Google account and verify the primary calendar shown. The app reads only that account's primary calendar, using the existing calendar read-only authorization. Mum's calendar remains a separate connection and is never imported as Max's.

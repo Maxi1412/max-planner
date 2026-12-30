@@ -1104,3 +1104,91 @@ test('expired personal calendar authorization requires reconnect without touchin
   assert.deepEqual(json(env.api.getState().data),state.data);
   assert.match(env.alerts.at(-1),/Reconnect My Google Calendar/);
 });
+
+test('shared calendar requests visibility and preserves redacted private event times without inventing details',async()=>{
+  const mum='martina.orihuela@gmail.com';
+  const env=await app({},async url=>{
+    const u=new URL(url);
+    if(u.pathname.endsWith('/calendarList'))return Response.json({items:[{id:'viewer@example.test',primary:true,accessRole:'owner'},{id:mum,accessRole:'reader'}]});
+    assert.ok(u.searchParams.get('fields').includes('visibility'));
+    return Response.json({items:[{id:'redacted-test',visibility:'private',start:{dateTime:'2026-10-18T10:00:00Z'},end:{dateTime:'2026-10-18T11:00:00Z'}}]});
+  });
+  const fetched=await env.api.fetchGoogleCalendarEvents('test-token');
+  assert.equal(fetched.items[0]._calendarAccessRole,'reader');
+  const item=env.api.googleEventToAppointment(fetched.items[0]);
+  assert.equal(item.appt.title,'Private appointment');
+  assert.equal(item.appt.googleDetailsState,'private');
+  assert.equal(item.appt.googleNotes,'');
+  assert.equal(item.appt.who,'mum');
+  assert.equal(item.appt.start,env.api.googleEventToAppointment({...fetched.items[0],summary:'Available title',visibility:'default'}).appt.start);
+  assert.equal(item.appt.end,env.api.googleEventToAppointment({...fetched.items[0],summary:'Available title',visibility:'default'}).appt.end);
+});
+
+test('missing metadata is different from private; authorized named private events keep their details',async()=>{
+  const env=await app();
+  const base=event();delete base.summary;
+  const unknown=env.api.googleEventToAppointment(base).appt;
+  assert.equal(unknown.title,'Google appointment (details unavailable)');
+  assert.equal(unknown.googleDetailsState,'unavailable');
+  const own=env.api.googleEventToAppointment({...base,visibility:'private',_calendarAccessRole:'owner',summary:'Authorized private title',description:'Authorized note',location:'Authorized location'}).appt;
+  assert.equal(own.title,'Authorized private title');assert.equal(own.googleDetailsState,'available');
+  assert.equal(own.notes,'Location: Authorized location\nAuthorized note');
+  const hidden=env.api.googleEventToAppointment({...base,visibility:'private',_calendarAccessRole:'reader',summary:'Busy'}).appt;
+  assert.equal(hidden.title,'Private appointment');
+  assert.equal(hidden.googleDetailsState,'private');
+});
+
+test('private block updates same legacy appointment and later adopts a newly authorized title without duplication',async()=>{
+  const env=await app();
+  const legacy={...appointment(),title:'Google Calendar appointment',notes:'',googleNotes:''};
+  const key=env.api.googleEventToAppointment(event()).key;
+  env.api.setState({data:{[key]:{appts:[legacy],todos:[],noteItems:[]}},recurring:[],meta:{disabledDefaults:[]}});
+  const hidden={...event(),visibility:'private',_calendarAccessRole:'reader'};delete hidden.summary;
+  env.api.applyGoogleCalendarEvents(result([hidden]));
+  let entries=env.api.getState().data[key].appts.filter(x=>x.googleEventKey===eventKey);
+  assert.equal(entries.length,1);assert.equal(entries[0].id,legacy.id);assert.equal(entries[0].title,'Private appointment');
+  env.api.applyGoogleCalendarEvents(result([{...hidden,visibility:'default',summary:'Shared title',description:'Shared details'}]));
+  entries=env.api.getState().data[key].appts.filter(x=>x.googleEventKey===eventKey);
+  assert.equal(entries.length,1);assert.equal(entries[0].id,legacy.id);assert.equal(entries[0].title,'Shared title');assert.equal(entries[0].notes,'Shared details');
+  env.api.applyGoogleCalendarEvents(result([hidden]));
+  entries=env.api.getState().data[key].appts.filter(x=>x.googleEventKey===eventKey);
+  assert.equal(entries.length,1);assert.equal(entries[0].title,'Private appointment');assert.equal(entries[0].googleNotes,'');assert.equal(entries[0].notes,'');
+});
+
+test('privacy-aware calendar refresh preserves user-entered local labels and notes',async()=>{
+  const env=await app();
+  const hidden={...event(),visibility:'private',_calendarAccessRole:'reader'};delete hidden.summary;
+  const key=env.api.googleEventToAppointment(hidden).key;
+  env.api.setState({data:{},recurring:[],meta:{disabledDefaults:[]}});
+  env.api.applyGoogleCalendarEvents(result([hidden]));
+  const old=env.api.getState().data[key].appts.find(x=>x.googleEventKey===eventKey);
+  const local=Core.editedAppointment(old,{...old,title:'My permitted local label',notes:'My local note'},key,key);
+  env.api.setState({data:{[key]:{appts:[local]}},recurring:[],meta:{disabledDefaults:[]}});
+  env.api.applyGoogleCalendarEvents(result([{...hidden,visibility:'default',summary:'Shared title'}]));
+  const kept=env.api.getState().data[key].appts.find(x=>x.googleEventKey===eventKey);
+  assert.equal(kept.title,local.title);assert.equal(kept.notes,local.notes);assert.equal(kept.id,local.id);
+});
+
+test('day, week, month and print display accurate privacy labels and legacy placeholders',async()=>{
+  const env=await app();const day='2026-10-18';
+  const base={...event(),visibility:'private',_calendarAccessRole:'reader'};delete base.summary;
+  const privateItem=env.api.googleEventToAppointment(base).appt;
+  const legacy={...privateItem,id:'gcal-legacy',googleEventId:'legacy',googleEventKey:calendar+'::legacy',title:'Google Calendar appointment',start:'14:00',end:'15:00'};
+  delete legacy.googleDetailsState;
+  const named={...privateItem,id:'gcal-named',title:'Authorized appointment title',googleDetailsState:'available',start:'16:00',end:'17:00'};
+  env.api.setState({data:{[day]:{appts:[privateItem,legacy,named],todos:[],noteItems:[]}},recurring:[],meta:{disabledDefaults:[]}});
+  env.api.setDate(new Date(2026,9,18));
+  const flatten=el=>[el.innerHTML,...el.children.flatMap(flatten)];
+  env.api.renderDay();
+  const dayHtml=flatten(env.elements.get('slots')).join(' ');
+  assert.match(dayHtml,/Private appointment/);assert.match(dayHtml,/Google hides private details/);
+  assert.match(dayHtml,/Google appointment \(details unavailable\)/);assert.match(dayHtml,/Authorized appointment title/);
+  env.api.renderWeek();
+  const weekHtml=Array.from(env.elements.values()).flatMap(flatten).join(' ');
+  assert.match(weekHtml,/Private appointment/);
+  env.api.renderMonth();
+  const monthHtml=Array.from(env.elements.values()).flatMap(flatten).join(' ');
+  assert.match(monthHtml,/Private appointment/);
+  env.api.buildPrintWeek();
+  assert.match(env.elements.get('printSheet').innerHTML,/Private appointment/);
+});
