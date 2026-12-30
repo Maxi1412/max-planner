@@ -2,6 +2,11 @@
 
 Phone-first calendar PWA for Max and Mum. Published from `main` through GitHub Pages.
 
+## PWA 1.20.17 — direct private personal appointments
+
+- Personal appointments can refresh automatically without a second Google sign-in, using the existing device-only private calendar key. The authorized calendar snapshot is encrypted with a derived P-256 recipient key, HKDF-SHA256 and AES-GCM; only authenticated ciphertext and public encryption parameters are published.
+- Stable Google calendar IDs prevent duplicate entries and preserve local notes and work shift support. Manual Sync My Google Calendar refreshes the private feed. Disconnect pauses it; existing appointments stay saved. Mum sync remains unchanged.
+
 ## PWA 1.20.16 — personal roster sync
 
 - The personal calendar recognizes explicit Connecteam roster markers on timed Work events, puts shifts in the work lane, and generates the usual preparation/commute blocks. It links uniquely matching local shifts instead of importing a duplicate.
