@@ -107,6 +107,19 @@
         }
         const merged={...old,...converted.appt,id:old.id||converted.appt.id,status:old.status||'pending',flag:!!old.flag,expenseLink:old.expenseLink||null};
         for(const field of ['who','category','subcategory','colorKey']) if(old[field]!==undefined) merged[field]=old[field];
+        if(source==='google-calendar-max'&&converted.appt.googleWorkShift){
+          // Upgrade old imports of explicitly marked shifts, but preserve local classification edits.
+          for(const field of ['who','category','subcategory']){
+            if(!overrides[field]&&(old.googleWorkShift||old[field]===undefined||['mine','general','auto'].includes(old[field]))) merged[field]=converted.appt[field];
+          }
+          if(converted.appt.googleRosterCancelled){
+            if(!old.googleRosterCancelled)merged.googleRosterPreviousStatus=old.status||'pending';
+            merged.status='cancelled';
+          }else if(old.googleRosterCancelled){
+            merged.status=old.googleRosterPreviousStatus||'pending';
+            delete merged.googleRosterPreviousStatus;
+          }
+        }
         for(const field of ['title','start','end','notes']) if(overrides[field]) merged[field]=old[field];
         if(String(old.notes||'')!==String(old.googleNotes??old.notes??'')) merged.notes=old.notes;
         merged.googleLocalOverrides=overrides;delete merged.googleSyncState;delete merged.googleMissingAt;

@@ -2,6 +2,11 @@
 
 Phone-first calendar PWA for Max and Mum. Published from `main` through GitHub Pages.
 
+## PWA 1.20.16 — personal roster sync
+
+- The personal calendar recognizes explicit Connecteam roster markers on timed Work events, puts shifts in the work lane, and generates the usual preparation/commute blocks. It links uniquely matching local shifts instead of importing a duplicate.
+- Roster cancellations remove automatic support blocks while retaining the shift and local annotations. Existing ordinary personal and Mum events are unchanged. Calendar sync remains read-only and requires personal account authorization.
+
 ## PWA 1.20.15 — Mum calendar refresh recovery
 
 - The manual Mum sync button refreshes the encrypted feed if a live Google connection is not active. Reopening the app or its existing five-minute background refresh also retrieves new encrypted data.

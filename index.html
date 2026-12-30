@@ -664,7 +664,7 @@ const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
 const VERSION=53;
-const APP_BUILD='PWA 1.20.15';
+const APP_BUILD='PWA 1.20.16';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -745,7 +745,7 @@ function isWorkAppointment(a){
   return a && a.who==='work' && !a.autoWorkSupport && !a.isGeneratedWorkSupport;
 }
 function isWorkShiftAppointment(a){
-  if(!isWorkAppointment(a) || a.status==='cancelled') return false;
+  if(!isWorkAppointment(a) || a.status==='cancelled' || (a.googleWorkShift&&(a.googleRosterCancelled||a.googleSyncState==='cancelled'||a.googleSyncState==='missing'))) return false;
   const title=String(a.title||'').trim();
   const sub=String(a.subcategory||'');
   return sub==='shift' || /^work$/i.test(title) || /\b(waiter|work shift|shift)\b/i.test(title);
@@ -2252,6 +2252,9 @@ function googleEventToAppointment(ev,source=GOOGLE_SYNC_SOURCE){
   const hiddenByPrivacy=ev.visibility==='private'&&(!summary||(restrictedRole&&privatePlaceholder));
   const detailsState=hiddenByPrivacy?'private':summary?'available':'unavailable';
   const title=detailsState==='private'?'Private appointment':summary||'Google appointment (details unavailable)';
+  const rosterLines=String(ev.description||'').split(/\r?\n/).map(line=>line.trim());
+  const rosterShift=source===MAX_GOOGLE_SOURCE&&!allDay&&/^work$/i.test(summary)&&rosterLines.includes('Max Planner source: Connecteam roster');
+  const rosterCancelled=rosterShift&&rosterLines.includes('Max Planner roster status: cancelled');
   const noteParts=[];
   if(allDay) noteParts.push('All-day Google Calendar event');
   if(!hiddenByPrivacy&&ev.location) noteParts.push('Location: '+ev.location);
@@ -2271,14 +2274,15 @@ function googleEventToAppointment(ev,source=GOOGLE_SYNC_SOURCE){
       title,
       googleDetailsState:detailsState,
       googleVisibility:String(ev.visibility||''),
-      who:source===MAX_GOOGLE_SOURCE?'mine':'mum',
-      category:'general',
-      subcategory:'general',
+      who:rosterShift?'work':source===MAX_GOOGLE_SOURCE?'mine':'mum',
+      category:rosterShift?'work':'general',
+      subcategory:rosterShift?'shift':'general',
+      ...(rosterShift?{googleWorkShift:true,googleRosterCancelled:rosterCancelled}:{}),
       colorKey:source===MAX_GOOGLE_SOURCE?'auto':'coral',
       notes:noteParts.filter(Boolean).join('\n'),
       googleNotes:noteParts.filter(Boolean).join('\n'),
       flag:false,
-      status:'pending'
+      status:rosterCancelled?'cancelled':'pending'
     }
   };
 }
@@ -2713,11 +2717,11 @@ async function fetchMaxGoogleCalendarEvents(accessToken,expectedId='',knownPrima
 function mergePersonalGoogleCalendar(result){
   const pending=JSON.parse(JSON.stringify(data));
   const linked=new Map(),localByMatch=new Map(),remoteByMatch=new Map(),existingKeys=new Set();
-  const match=(key,a)=>JSON.stringify([key,String(a.title||'').trim().toLowerCase(),String(a.start||a.time||''),String(a.end||'')]);
+  const match=(key,a)=>JSON.stringify([key,a.who,String(a.title||'').trim().toLowerCase(),String(a.start||a.time||''),String(a.end||'')]);
   for(const [key,day] of Object.entries(pending)){
     for(const a of day.appts||[]){
       if(a.source===MAX_GOOGLE_SOURCE&&a.googleEventKey)existingKeys.add(a.googleEventKey);
-      if(a.who!=='mine'||a.googleEventId||PlannerCore.googleLinkage(a)||a.isDefault||a.isRecurring||a.isGeneratedWorkSupport||a.status==='cancelled')continue;
+      if((a.who!=='mine'&&!isWorkShiftAppointment(a))||a.googleEventId||PlannerCore.googleLinkage(a)||a.isDefault||a.isRecurring||a.autoWorkSupport||a.isGeneratedWorkSupport||a.status==='cancelled')continue;
       const k=match(key,a),entries=localByMatch.get(k)||[];entries.push(a);localByMatch.set(k,entries);
     }
   }
@@ -2753,8 +2757,10 @@ function applyMaxGoogleCalendarEvents(result){
      (expected&&expected.toLowerCase()!==result.accountId.toLowerCase())||
      result.calendars?.length!==1||result.calendars[0].id!==result.accountId)
     throw new Error('Unexpected Google account. Existing appointments were kept.');
+  const priorWorkDays=new Set(Object.keys(data).filter(key=>(data[key].appts||[]).some(a=>a.source===MAX_GOOGLE_SOURCE&&a.googleWorkShift)));
   const merged=mergePersonalGoogleCalendar(result);
   data=merged.data;
+  for(const key of Object.keys(data))if(priorWorkDays.has(key)||(data[key].appts||[]).some(a=>a.source===MAX_GOOGLE_SOURCE&&a.googleWorkShift))ensureWorkSupportBlocksForDay(key);
   meta={...meta,maxGoogleCalendar:{...(meta.maxGoogleCalendar||{}),connected:true,accountId:result.accountId,
     lastSync:new Date().toISOString(),lastError:'',imported:merged.imported,linked:merged.linked,updated:merged.updated,missing:merged.missing,total:merged.total}};
   const saved=save();render();updateMaxCalendarStatus();

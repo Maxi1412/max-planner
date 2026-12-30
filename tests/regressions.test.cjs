@@ -1266,3 +1266,54 @@ test('feed producer includes authorized visibility and encrypted capture time, n
   try{const task=spawnSync(process.execPath,['-e',harness],{cwd:dir,encoding:'utf8'});assert.equal(task.status,0,task.stderr);}
   finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('personal roster sync imports and uniquely links exact work shifts; cancellation preserves annotations and removes automatic support',async()=>{
+  const env=await app(),cal='owner@example.test',key='2030-03-19';
+  const date=new Date(2030,2,19,18,30),end=new Date(2030,2,19,22,30);
+  const marker='Max Planner source: Connecteam roster';
+  const ev={id:'synthetic-roster-shift',summary:'Work',description:marker,_calendarId:cal,start:{dateTime:date.toISOString()},end:{dateTime:end.toISOString()}};
+  const res={accountId:cal,minKey:'2030-01-01',maxKey:'2031-12-31',items:[ev],calendars:[{id:cal}]};
+  const local={id:'local-shift',who:'work',category:'work',subcategory:'shift',title:'Work',start:'18:30',end:'22:30',notes:'Keep my notes',flag:true,status:'pending'};
+  const mine={id:'mine',who:'mine',title:'Work',start:'18:30',end:'22:30',status:'pending'};
+  env.api.setState({data:{[key]:{appts:[local,mine],todos:[],noteItems:[]}},meta:{},recurring:[]});
+  env.api.applyMaxGoogleCalendarEvents(res);env.api.applyMaxGoogleCalendarEvents(res);
+  let all=env.api.getState().data[key].appts;
+  assert.equal(all.filter(a=>a.googleWorkShift).length,1);
+  assert.equal(all.find(a=>a.googleWorkShift).id,local.id);
+  assert.equal(all.find(a=>a.googleWorkShift).notes,local.notes);
+  assert.equal(all.find(a=>a.googleWorkShift).who,'work');
+  assert.equal(all.find(a=>a.googleWorkShift).subcategory,'shift');
+  assert.equal(all.find(a=>a.id==='mine').who,'mine');
+  assert.equal(all.find(a=>a.workSupportRole==='prep').start,'17:30');
+  assert.equal(all.find(a=>a.workSupportRole==='commute').start,'18:00');
+  env.api.applyMaxGoogleCalendarEvents({...res,items:[{...ev,description:marker+'\nMax Planner roster status: cancelled'}]});
+  all=env.api.getState().data[key].appts;
+  assert.equal(all.find(a=>a.googleWorkShift).status,'cancelled');
+  assert.equal(all.find(a=>a.googleWorkShift).notes,local.notes);
+  assert.equal(all.filter(a=>a.autoWorkSupport).length,0);
+  env.api.applyMaxGoogleCalendarEvents(res);
+  all=env.api.getState().data[key].appts;
+  assert.equal(all.find(a=>a.googleWorkShift).status,'pending');
+  assert.equal(all.filter(a=>a.autoWorkSupport).length,2);
+});
+test('marked work shifts migrate old personal imports, preserve explicit classification overrides and do not classify ordinary Work events',async()=>{
+  const env=await app(),cal='owner@example.test',key='2030-03-19';
+  const date=new Date(2030,2,19,18,30),end=new Date(2030,2,19,22,30);
+  const ev={id:'synthetic-shift',summary:'Work',_calendarId:cal,start:{dateTime:date.toISOString()},end:{dateTime:end.toISOString()}};
+  const res={accountId:cal,minKey:'2030-01-01',maxKey:'2031-12-31',items:[ev],calendars:[{id:cal}]};
+  env.api.setState({data:{},meta:{},recurring:[]});
+  env.api.applyMaxGoogleCalendarEvents(res);
+  let a=env.api.getState().data[key].appts[0];
+  assert.equal(a.who,'mine');assert.equal(a.googleWorkShift,undefined);
+  const marked={...ev,description:'Max Planner source: Connecteam roster'};
+  env.api.applyMaxGoogleCalendarEvents({...res,items:[marked]});
+  a=env.api.getState().data[key].appts.find(a=>a.googleWorkShift);
+  assert.equal(a.who,'work');assert.equal(a.category,'work');assert.equal(a.subcategory,'shift');
+  const edited=Core.editedAppointment(a,{...a,who:'mine',category:'general',subcategory:'general'},key,key);
+  const state=env.api.getState();
+  state.data[key].appts=state.data[key].appts.map(x=>x.id===a.id?edited:x);
+  env.api.applyMaxGoogleCalendarEvents({...res,items:[marked]});
+  const kept=env.api.getState().data[key].appts.find(x=>x.id===a.id);
+  assert.equal(kept.who,'mine');assert.equal(kept.category,'general');
+  assert.equal(env.api.getState().data[key].appts.filter(x=>x.autoWorkSupport).length,0);
+});
