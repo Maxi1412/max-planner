@@ -1,0 +1,36 @@
+name: Verify private personal calendar feed
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'max-appointments.enc.json'
+      - 'max-direct-feed.js'
+      - '.github/workflows/private-max-direct-verify.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1390657190'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate encrypted feed with existing private device key
+        env:
+          MUM_CALENDAR_FEED_KEY: ${{ secrets.MUM_CALENDAR_FEED_KEY }}
+        run: |
+          node <<'NODE'
+          const fs=require('node:fs'),crypto=require('node:crypto');
+          (async()=>{
+            const pub=JSON.parse(fs.readFileSync('max-direct-key.json','utf8'));
+            const envelope=JSON.parse(fs.readFileSync('max-appointments.enc.json','utf8'));
+            if(pub.x!==envelope.recipient.x||pub.y!==envelope.recipient.y)throw new Error('recipient mismatch');
+            const snapshot=await require('./max-direct-feed.js').decrypt(envelope,process.env.MUM_CALENDAR_FEED_KEY,crypto.webcrypto.subtle);
+            const date=/^\d{4}-\d{2}-\d{2}$/;
+            if(snapshot.version!==1||typeof snapshot.accountId!=='string'||!Number.isFinite(Date.parse(snapshot.capturedAt))||
+               !date.test(snapshot.minKey)||!date.test(snapshot.maxKey)||snapshot.minKey>snapshot.maxKey||
+               !Array.isArray(snapshot.items)||snapshot.items.some(ev=>!ev.id||(!ev.start?.date&&!ev.start?.dateTime&&ev.status!=='cancelled'))||
+               new Set(snapshot.items.map(ev=>ev.id)).size!==snapshot.items.length)throw new Error('invalid snapshot');
+            console.log('Verified authenticated personal calendar envelope; no private fields logged.');
+          })().catch(()=>{console.error('Encrypted feed validation failed.');process.exitCode=1;});
+          NODE
