@@ -53,7 +53,7 @@ function environment(values={},fetcher=async()=>{throw new Error('Unexpected net
 }
 async function app(values={},fetcher){
   const env=environment(values,fetcher);
-  const expose=`\nreturn {getState:()=>({data,recurring,meta}),setState:value=>{data=value.data;recurring=value.recurring||[];meta=value.meta||{};},runStartupMaintenance,fetchGoogleCalendarEvents,applyGoogleCalendarEvents,saveAppointmentFromModal,openAppointmentModal,googleEventToAppointment,uploadDriveBackup,manualDriveBackup,ensureDriveTokenClient,driveBackupStatusInfo,setDriveToken:()=>persistDriveSessionToken('test-token',3600),setDate:value=>{current=value;},autoRolloverPendingTodos,mergedAppts,appointmentVisualClass,renderDay,renderWeek,renderMonth,buildPrintWeek};`;
+  const expose=`\nreturn {getState:()=>({data,recurring,meta}),setState:value=>{data=value.data;recurring=value.recurring||[];meta=value.meta||{};},runStartupMaintenance,fetchGoogleCalendarEvents,applyGoogleCalendarEvents,fetchMaxGoogleCalendarEvents,applyMaxGoogleCalendarEvents,consumeMaxGoogleCalendarHandoff,syncMaxGoogleCalendar,disconnectMaxGoogleCalendar,setMaxGoogleToken:()=>persistMaxGoogleToken('max-test-token',Date.now()+3600000),saveAppointmentFromModal,openAppointmentModal,googleEventToAppointment,uploadDriveBackup,manualDriveBackup,ensureDriveTokenClient,driveBackupStatusInfo,setDriveToken:()=>persistDriveSessionToken('test-token',3600),setDate:value=>{current=value;},autoRolloverPendingTodos,mergedAppts,appointmentVisualClass,renderDay,renderWeek,renderMonth,buildPrintWeek};`;
   env.api=await vm.runInContext('(async()=>{'+main+expose+'})()',env.context);return env;
 }
 const existing=()=>({data:{'2026-10-12':{appts:[{id:'manual',title:'Appointment entered by Max',start:'11:00',end:'12:00',who:'mum',category:'health',notes:'Keep these details',status:'completed',flag:true,expenseLink:{id:'finance-1',amount:25},customReference:'from-user'},{id:'gpt',title:'Record entered through GPT',start:'18:00',end:'18:45',who:'work',notes:'Keep this too',status:'pending'}],todos:[{id:'todo-1',text:'User task',status:'pending'}],noteItems:[{id:'note-1',text:'User note'}]}},recurring:[{id:'custom-recurring',type:'reminder',title:'User recurring reminder',startDate:'2026-10-01',repeat:'weekly',who:'mum'}],meta:{disabledDefaults:['d1']}});
@@ -972,4 +972,135 @@ test('December roster and migration marker roll back if device storage cannot be
   env.api.runStartupMaintenance();
   assert.deepEqual(json(env.api.getState()),before);
   assert.equal(env.api.getState().meta.workRosterDec7To20V52Applied,undefined);
+});
+
+test('personal Google Calendar sync verifies the primary account, refuses Mum and reads no secondary calendars',async()=>{
+  const primary={id:'owner@example.test',summary:'My calendar',primary:true,accessRole:'owner'};
+  const other={id:'shared@example.test',summary:'Shared',accessRole:'reader'};
+  const requested=[];
+  const now=new Date(),date=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1,10);
+  const event={id:'new-event',summary:'New appointment',start:{dateTime:date.toISOString()},end:{dateTime:new Date(date.getTime()+1800000).toISOString()}};
+  const env=await app({},async url=>{
+    const u=new URL(url);requested.push(u.pathname);
+    if(u.pathname.endsWith('/calendarList'))return Response.json({items:[primary,other]});
+    assert.ok(u.pathname.includes(encodeURIComponent(primary.id)));
+    assert.ok(!u.pathname.includes(encodeURIComponent(other.id)));
+    return Response.json({items:[event]});
+  });
+  const result=await env.api.fetchMaxGoogleCalendarEvents('max-test-token',primary.id);
+  assert.equal(result.accountId,primary.id);assert.equal(result.items.length,1);
+  assert.equal(requested.length,2);
+  assert.throws(()=>Core.selectOwnPrimaryCalendar([{id:'mum@example.test',primary:true,accessRole:'owner'}],'','mum@example.test'),/Mum/);
+  assert.throws(()=>Core.selectOwnPrimaryCalendar([primary],other.id),/different Google account/);
+  await assert.rejects(env.api.fetchMaxGoogleCalendarEvents('max-test-token',other.id),/different Google account/);
+});
+test('personal sync is idempotent, links exact manual entry, keeps Mum and preserves local edits and financial details',async()=>{
+  const env=await app();const cal='owner@example.test';
+  const date=new Date(2030,2,19,9,20),end=new Date(2030,2,19,9,50),key='2030-03-19';
+  const ev={id:'test-event',summary:'Test meeting',_calendarId:cal,start:{dateTime:date.toISOString()},end:{dateTime:end.toISOString()}};
+  const res={accountId:cal,minKey:'2030-01-01',maxKey:'2031-12-31',items:[ev],calendars:[{id:cal}]};
+  const mum={id:'mum-local',who:'mum',title:'Mum test',start:'09:20',end:'09:50',notes:'Preserve'};
+  const mine={id:'existing-local',who:'mine',title:'Test meeting',start:'09:20',end:'09:50',status:'completed',notes:'Local note',flag:true,expenseLink:{id:'local-ref'}};
+  env.api.setState({data:{[key]:{appts:[mum,mine],todos:[],noteItems:[]}},meta:{},recurring:[]});
+  env.api.applyMaxGoogleCalendarEvents(res);env.api.applyMaxGoogleCalendarEvents(res);
+  let all=env.api.getState().data[key].appts;
+  assert.equal(all.length,2);assert.deepEqual(json(all.find(x=>x.id===mum.id)),mum);
+  let own=all.find(x=>x.id===mine.id);assert.equal(own.source,'google-calendar-max');
+  assert.equal(own.status,'completed');assert.equal(own.notes,'Local note');assert.deepEqual(json(own.expenseLink),mine.expenseLink);
+  const edited=Core.editedAppointment(own,{...own,title:'Edited locally'},key,key);
+  assert.equal(edited.source,'google-calendar-max');
+  env.api.setState({data:{[key]:{appts:[mum,edited],todos:[],noteItems:[]}},meta:env.api.getState().meta,recurring:[]});
+  env.api.applyMaxGoogleCalendarEvents(res);
+  assert.equal(env.api.getState().data[key].appts.find(x=>x.id===mine.id).title,'Edited locally');
+  env.api.applyMaxGoogleCalendarEvents({...res,items:[]});
+  assert.equal(env.api.getState().data[key].appts.find(x=>x.id===mine.id).googleSyncState,'missing');
+  assert.equal(env.api.getState().data[key].appts.length,2);
+});
+test('one-time personal OAuth handoff declines wrong account and never imports Mum or overwrites her configuration',async()=>{
+  const env=await app({},async url=>{
+    assert.ok(new URL(url).pathname.endsWith('/calendarList'));
+    return Response.json({items:[{id:html.match(/const MUM_GOOGLE_EMAIL='([^']+)'/)[1],primary:true,accessRole:'owner'}]});
+  });
+  env.api.setState({data:{},meta:{googleCalendar:{connected:true,accountEmail:'dummy@example.test'}},recurring:[]});
+  env.sessionStorage.setItem('max-planner-max-calendar-handoff-v1',JSON.stringify({token:'fake-token',expiry:Date.now()+120000}));
+  assert.equal(await env.api.consumeMaxGoogleCalendarHandoff(),false);
+  assert.equal(env.sessionStorage.getItem('max-planner-max-calendar-handoff-v1'),null);
+  assert.equal(env.sessionStorage.getItem('max-planner-max-calendar-token-v1'),null);
+  assert.equal(env.api.getState().meta.googleCalendar.connected,true);
+  assert.equal(env.api.getState().meta.maxGoogleCalendar,undefined);
+});
+test('personal OAuth handoff through real app imports only chosen account and keeps prior notes',async()=>{
+  const account='me@example.test',date=new Date(),key=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+  let pages=0;
+  const env=await app({},async url=>{
+    const u=new URL(url);
+    if(u.pathname.endsWith('/calendarList'))return Response.json({items:[{id:account,primary:true,accessRole:'owner'},{id:'shared@example.test',accessRole:'reader'}]});
+    assert.ok(u.pathname.includes(encodeURIComponent(account)));
+    pages++;
+    if(!u.searchParams.get('pageToken'))return Response.json({items:[{id:'day-one',summary:'Mock meeting',start:{date:key},end:{date:key}}],nextPageToken:'next'});
+    return Response.json({items:[]});
+  });
+  env.api.setState({data:{[key]:{appts:[],todos:[],noteItems:[{id:'note-1',text:'Keep'}]}},meta:{googleCalendar:{connected:true}},recurring:[]});
+  env.sessionStorage.setItem('max-planner-max-calendar-handoff-v1',JSON.stringify({token:'fake-token',expiry:Date.now()+120000}));
+  assert.equal(await env.api.consumeMaxGoogleCalendarHandoff(),true);
+  assert.equal(pages,2);assert.equal(env.api.getState().meta.maxGoogleCalendar.accountId,account);
+  assert.equal(env.api.getState().data[key].appts[0].who,'mine');
+  assert.equal(env.api.getState().data[key].noteItems[0].text,'Keep');
+  assert.equal(env.api.getState().meta.googleCalendar.connected,true);
+  assert.ok(env.sessionStorage.getItem('max-planner-max-calendar-token-v1'));
+  await env.api.syncMaxGoogleCalendar();assert.equal(env.api.getState().data[key].appts.length,1);
+  env.api.disconnectMaxGoogleCalendar();
+  assert.ok(!env.api.getState().meta.maxGoogleCalendar.connected);
+  assert.equal(env.api.getState().meta.googleCalendar.connected,true);
+  assert.equal(env.api.getState().data[key].appts.length,1);
+  assert.equal(env.sessionStorage.getItem('max-planner-max-calendar-token-v1'),null);
+});
+test('personal Google Calendar partial page failure keeps all local records',async()=>{
+  const account='me@example.test';
+  const env=await app({},async url=>{
+    const u=new URL(url);if(u.pathname.endsWith('/calendarList'))return Response.json({items:[{id:account,primary:true,accessRole:'owner'}]});
+    if(!u.searchParams.get('pageToken'))return Response.json({items:[],nextPageToken:'next'});
+    return Response.json({error:{message:'unavailable'}},{status:503});
+  });
+  const state={data:{'2027-01-01':{appts:[{id:'keep',title:'Keep',who:'mine',start:'09:00'}],todos:[],noteItems:[]}},meta:{maxGoogleCalendar:{connected:true,accountId:account}},recurring:[]};
+  env.api.setState(state);env.api.setMaxGoogleToken();
+  await assert.rejects(env.api.syncMaxGoogleCalendar(),/could not be read/);
+  assert.deepEqual(json(env.api.getState().data),state.data);
+});
+
+test('personal calendar menu uses its own bridge mode and OAuth writes a separate handoff',async()=>{
+  const env=await app();let destination='';
+  env.context.location.assign=url=>destination=url;
+  env.elements.get('maxCalendarConnectBtn').click();
+  assert.equal(new URL(destination).searchParams.get('mode'),'mine');
+  const bridgeHtml=fs.readFileSync(path.join(root,'google-calendar-connect.html'),'utf8');
+  const code=[...bridgeHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)][0][1];
+  const storage=new Storage(),nodes={connectBtn:{disabled:true},status:{},backLink:{},instructions:{},h1:{}};
+  const document={title:'',getElementById:id=>nodes[id],querySelector:()=>nodes.h1};
+  let callback,requested,redirect='';
+  const context={window:null,google:{accounts:{oauth2:{
+    initTokenClient:options=>{callback=options.callback;assert.equal(options.scope,'https://www.googleapis.com/auth/calendar.readonly');return {requestAccessToken:options=>{requested=options;}};},
+    hasGrantedAllScopes:()=>true
+  }}},document,navigator:{},location:{href:'https://example.test/max-planner/google-calendar-connect.html?mode=mine',search:'?mode=mine',replace:url=>{redirect=url}},localStorage:storage,sessionStorage:new Storage(),URL,URLSearchParams,Date,JSON,setTimeout:()=>1,clearTimeout(){},BroadcastChannel:class{postMessage(){}close(){}}};
+  context.window=context;vm.createContext(context);vm.runInContext(code,context);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nodes.h1.textContent,'Connect My Google Calendar');
+  nodes.connectBtn.onclick();
+  assert.equal(requested.prompt,'select_account');assert.equal(requested.login_hint,undefined);
+  callback({access_token:'test-token',expires_in:3600});
+  assert.ok(context.sessionStorage.getItem('max-planner-max-calendar-handoff-v1'));
+  assert.equal(storage.getItem('max-planner-max-calendar-handoff-v1'),null);
+  assert.equal(storage.getItem('max-planner-google-calendar-handoff-v1'),null);
+  assert.ok(redirect.startsWith('https://example.test/max-planner/'));
+});
+
+test('expired personal calendar authorization requires reconnect without touching imported data',async()=>{
+  const env=await app();const account='me@example.test';
+  const state={data:{'2031-02-14':{appts:[{id:'keep',title:'Keep',who:'mine',start:'08:05'}],todos:[],noteItems:[]}},meta:{maxGoogleCalendar:{connected:true,accountId:account}},recurring:[]};
+  env.api.setState(state);
+  env.sessionStorage.setItem('max-planner-max-calendar-token-v1',JSON.stringify({token:'expired-test-token',expiry:Date.now()-1}));
+  await env.api.syncMaxGoogleCalendar({interactive:true});
+  assert.equal(env.sessionStorage.getItem('max-planner-max-calendar-token-v1'),null);
+  assert.deepEqual(json(env.api.getState().data),state.data);
+  assert.match(env.alerts.at(-1),/Reconnect My Google Calendar/);
 });

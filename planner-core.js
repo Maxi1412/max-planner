@@ -27,9 +27,11 @@
       const calendarId=String(appointment.googleCalendarId||'primary');
       return {googleEventId:String(appointment.googleEventId),googleCalendarId:calendarId,googleEventKey:appointment.googleEventKey||calendarId+'::'+appointment.googleEventId};
     }
-    if(!String(appointment.id||'').startsWith('gcal-')) return null;
+    const id=String(appointment.id||'');
+    if(!id.startsWith('gcal-')) return null;
+    const prefix=id.startsWith('gcal-max-')?'gcal-max-':'gcal-';
     try{
-      const raw=decodeURIComponent(Array.from(atob(appointment.id.slice(5)),c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')).join(''));
+      const raw=decodeURIComponent(Array.from(atob(id.slice(prefix.length)),c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')).join(''));
       const split=raw.indexOf('::');
       if(split<1||split===raw.length-2) return null;
       return {googleCalendarId:raw.slice(0,split),googleEventId:raw.slice(split+2),googleEventKey:raw};
@@ -39,7 +41,7 @@
     const next={...original,...fields},linkage=googleLinkage(original);
     for(const field of ['isDefault','defaultId','isRecurring','seriesId','isGeneratedWorkSupport']) delete next[field];
     if(!linkage) return next;
-    Object.assign(next,linkage,{source:'google-calendar-mum'});
+    Object.assign(next,linkage,{source:original.source==='google-calendar-max'||String(original.id||'').startsWith('gcal-max-')?'google-calendar-max':'google-calendar-mum'});
     const overrides={...(original.googleLocalOverrides||{})};
     for(const field of ['title','start','end','notes','who','category','subcategory','colorKey']) if(String(fields[field]??'')!==String(original[field]??'')) overrides[field]=true;
     if(originalKey!==nextKey) overrides.date=true;
@@ -52,14 +54,24 @@
     const primary=calendars.find(cal=>cal.primary);
     return {calendars:String(primary?.id||'').toLowerCase()===mumEmail.toLowerCase()?calendars:[target],primaryId:String(primary?.id||''),targetId:String(target.id)};
   }
-  function mergeGoogleCalendar(data,result,convert,now=new Date().toISOString()){
-    const source='google-calendar-mum',next=clone(data),existing=new Map(),seen=new Set();
+  function selectOwnPrimaryCalendar(calendars,expectedId='',excludedId=''){
+    const primary=calendars.find(cal=>cal.primary===true && String(cal.accessRole||'')==='owner');
+    const id=String(primary?.id||'');
+    if(!id) throw new Error('Your primary Google Calendar could not be verified.');
+    if(excludedId&&id.toLowerCase()===String(excludedId).toLowerCase()) throw new Error('Mum’s account cannot be connected as your own calendar. Choose your own Google account.');
+    if(expectedId&&id.toLowerCase()!==String(expectedId).toLowerCase()) throw new Error('This is a different Google account. Please reconnect the account already selected for your Planner.');
+    return primary;
+  }
+  function mergeGoogleCalendar(data,result,convert,now=new Date().toISOString(),source='google-calendar-mum'){
+    if(!['google-calendar-mum','google-calendar-max'].includes(source)) throw new Error('Invalid calendar sync source.');
+    const next=clone(data),existing=new Map(),seen=new Set();
     const successful=new Set((result.calendars||[]).map(cal=>String(cal.id)));
     const stats={imported:0,updated:0,removed:0,missing:0};
     for(const [key,day] of Object.entries(next)){
       for(const appointment of day.appts||[]){
         const link=googleLinkage(appointment);
-        if(!link||(appointment.source&&appointment.source!==source)) continue;
+        const inferredSource=String(appointment.id||'').startsWith('gcal-max-')?'google-calendar-max':'google-calendar-mum';
+        if(!link||(appointment.source||inferredSource)!==source) continue;
         const legacyEdited=!appointment.source;
         Object.assign(appointment,link,{source});
         if(legacyEdited&&!appointment.googleLocalOverrides) appointment.googleLocalOverrides={title:true,start:true,end:true,notes:true,date:true,who:true,category:true,subcategory:true,colorKey:true};
@@ -86,7 +98,7 @@
       // Preserve existing distinct copies; never create another copy during sync.
       for(const entry of found){
         const old=entry.appointment,overrides=old.googleLocalOverrides||{};
-        const merged={...old,...converted.appt,status:old.status||'pending',flag:!!old.flag,expenseLink:old.expenseLink||null};
+        const merged={...old,...converted.appt,id:old.id||converted.appt.id,status:old.status||'pending',flag:!!old.flag,expenseLink:old.expenseLink||null};
         for(const field of ['who','category','subcategory','colorKey']) if(old[field]!==undefined) merged[field]=old[field];
         for(const field of ['title','start','end','notes']) if(overrides[field]) merged[field]=old[field];
         if(String(old.notes||'')!==String(old.googleNotes??old.notes??'')) merged.notes=old.notes;
@@ -141,5 +153,5 @@
     }
     return {data:next,moved};
   }
-  return {validateBackup,moveMonth,googleLinkage,editedAppointment,selectMumCalendars,mergeGoogleCalendar,rolloverPendingTodos};
+  return {validateBackup,moveMonth,googleLinkage,editedAppointment,selectMumCalendars,selectOwnPrimaryCalendar,mergeGoogleCalendar,rolloverPendingTodos};
 });

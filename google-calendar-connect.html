@@ -24,13 +24,20 @@
   const CLIENT_ID='472362575652-33sufdi0inj2kljqrg81587vq7c15fhc.apps.googleusercontent.com';
   const SCOPE='https://www.googleapis.com/auth/calendar.readonly';
   const MUM_EMAIL='martina.orihuela@gmail.com';
-  const HANDOFF_KEY='max-planner-google-calendar-handoff-v1',CHANNEL='max-planner-google-calendar-auth';
-  const base=new URL('./',location.href),choose=new URLSearchParams(location.search).get('mode')==='choose';
+  const mode=new URLSearchParams(location.search).get('mode'),mine=mode==='mine',choose=mode==='choose'||mine;
+  const HANDOFF_KEY=mine?'max-planner-max-calendar-handoff-v1':'max-planner-google-calendar-handoff-v1';
+  const CHANNEL=mine?'max-planner-max-calendar-auth':'max-planner-google-calendar-auth';
+  const base=new URL('./',location.href);
+  if(mine){
+    document.title='Connect My Google Calendar · Max Planner';
+    document.querySelector('h1').textContent='Connect My Google Calendar';
+    document.getElementById('instructions').textContent='Choose your own Google account. Only its primary calendar is imported into your personal Planner lane. Your existing appointments and Mum’s separate calendar stay in place.';
+  }
   const button=document.getElementById('connectBtn'),status=document.getElementById('status');
   document.getElementById('backLink').href=base.href;
   const show=(text,error=false)=>{status.textContent=text;status.className=error?'error':'ok';};
   let tokenClient,requestTimer;
-  const ready=()=>{button.disabled=false;button.textContent=choose?'Connect my shared-calendar account':'Continue with Mum’s Google account';};
+  const ready=()=>{button.disabled=false;button.textContent=mine?'Connect my own Google account':choose?'Connect my shared-calendar account':'Continue with Mum’s Google account';};
   function fail(message){clearTimeout(requestTimer);ready();show(message,true);}
   async function prepareDocument(){
     if(!('serviceWorker' in navigator)) return;
@@ -73,7 +80,7 @@
           if(response?.error){fail(response.error_description||response.error);return;}
           if(!response?.access_token||!google.accounts.oauth2.hasGrantedAllScopes(response,SCOPE)){fail('Calendar read permission was not granted. Please try again.');return;}
           const payload={token:response.access_token,expiry:Date.now()+Math.max(0,Number(response.expires_in||3600)-60)*1000,createdAt:new Date().toISOString()};
-          try{localStorage.setItem(HANDOFF_KEY,JSON.stringify(payload));if(localStorage.getItem(HANDOFF_KEY)!==JSON.stringify(payload)) throw new Error();}
+          try{const storage=mine?sessionStorage:localStorage;storage.setItem(HANDOFF_KEY,JSON.stringify(payload));if(storage.getItem(HANDOFF_KEY)!==JSON.stringify(payload)) throw new Error();}
           catch(_){fail('This browser could not pass authorization back to Planner. Allow site storage for this site and try again. Your planner entries have not been changed.');return;}
           try{const channel=new BroadcastChannel(CHANNEL);channel.postMessage({type:'token-ready'});channel.close();}catch(_){}
           show('Google Calendar authorized. Returning to your planner…');button.disabled=true;

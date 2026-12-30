@@ -2,6 +2,14 @@
 
 Phone-first calendar PWA for Max and Mum. Published from `main` through GitHub Pages.
 
+## PWA 1.20.13 — personal Google Calendar sync
+
+- In the Planner menu, select **Connect My Google Calendar (Max)**, choose your own Google account and verify the primary calendar shown. The app reads only that account's primary calendar, using the existing calendar read-only authorization. Mum's calendar remains a separate connection and is never imported as Max's.
+- Once connected, imported appointments appear in the personal lane and refresh when opening or focusing the app and every five minutes while visible. Use **Sync My Google Calendar** for an immediate check. The import covers 120 days back and 365 days ahead.
+- Existing personal appointments with a unique, exact title/date/time match are linked, not duplicated. Existing notes, edits, completion and finance details stay in place. Remote deletions remain in Planner with the existing missing-event label.
+- Google browser tokens expire. Reconnect when the menu requests it. No calendar data or tokens are committed to the repository; the static app cannot sync while closed. Google Calendar remains the authoritative source for appointments created there.
+- No Google Calendar writes occur, and Mum's sync, local storage keys and Drive backup workflow remain in place. Updated app shell/cache brings the feature to installed devices.
+
 ## PWA 1.20.11 — Waiter shifts, 23 November–6 December 2026
 
 - Two user-provided weekly screenshots confirm **10 Waiter shifts** from **18:30 to 22:30** (4 hours each, 40 hours total):

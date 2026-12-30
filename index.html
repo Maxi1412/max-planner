@@ -543,6 +543,10 @@ main{padding:12px;padding-bottom:calc(42px + env(safe-area-inset-bottom,0px));}
     <button id="googleCalendarSyncBtn">Sync Mum Google Calendar</button>
     <button id="googleCalendarDisconnectBtn">Disconnect Mum Google Calendar</button>
     <div id="googleCalendarStatus" class="pwaMeta">Google Calendar: not connected</div>
+    <button id="maxCalendarConnectBtn">Connect My Google Calendar (Max)</button>
+    <button id="maxCalendarSyncBtn">Sync My Google Calendar</button>
+    <button id="maxCalendarDisconnectBtn">Disconnect My Google Calendar</button>
+    <div id="maxCalendarStatus" class="pwaMeta" role="status" aria-live="polite">My Google Calendar: not connected</div>
     <button id="driveBackupConnectBtn">Connect My Google Drive</button>
     <button id="driveBackupNowBtn">Back up to Google Drive now</button>
     <button id="driveBackupDisconnectBtn">Disconnect My Google Drive</button>
@@ -659,8 +663,8 @@ const SAFETY_BACKUP_KEY_V32='max-planner-safety-pre-separate-drive-client-2026-1
 const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026-10-18';
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
-const VERSION=52;
-const APP_BUILD='PWA 1.20.12';
+const VERSION=53;
+const APP_BUILD='PWA 1.20.13';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -827,6 +831,12 @@ const GOOGLE_DRIVE_SCOPE='https://www.googleapis.com/auth/drive.appdata';
 const GOOGLE_SYNC_SOURCE='google-calendar-mum';
 const GOOGLE_TOKEN_SESSION_KEY='max-planner-google-calendar-token';
 const GOOGLE_DRIVE_TOKEN_SESSION_KEY='max-planner-google-drive-token';
+const MAX_GOOGLE_TOKEN_SESSION_KEY='max-planner-max-calendar-token-v1';
+const MAX_GOOGLE_HANDOFF_KEY='max-planner-max-calendar-handoff-v1';
+const MAX_GOOGLE_AUTH_CHANNEL='max-planner-max-calendar-auth';
+const MAX_GOOGLE_SOURCE='google-calendar-max';
+let maxGoogleToken='',maxGoogleTokenExpiry=0,maxGoogleSyncInProgress=false,maxGoogleSyncTimer=null,maxGoogleHandoffInProgress=false;
+let maxGoogleGeneration=0;
 const GOOGLE_DRIVE_BACKUP_FILENAME='max-planner-backup.json';
 let googleAccessToken='';
 let googleAccessTokenExpiry=0;
@@ -2215,7 +2225,7 @@ function localTimeFromDate(d){
 function googleCalendarStableKey(calendarId,eventId){
   return String(calendarId||'primary')+'::'+String(eventId||'');
 }
-function googleEventToAppointment(ev){
+function googleEventToAppointment(ev,source=GOOGLE_SYNC_SOURCE){
   if(!ev||ev.status==='cancelled'||!ev.id) return null;
   const calendarId=String(ev._calendarId||'primary');
   const calendarName=String(ev._calendarSummary||'');
@@ -2241,20 +2251,20 @@ function googleEventToAppointment(ev){
   return {
     key,
     appt:{
-      id:'gcal-'+btoa(unescape(encodeURIComponent(googleCalendarStableKey(calendarId,ev.id)))).replace(/=+$/,''),
+      id:(source===MAX_GOOGLE_SOURCE?'gcal-max-':'gcal-')+btoa(unescape(encodeURIComponent(googleCalendarStableKey(calendarId,ev.id)))).replace(/=+$/,''),
       googleEventId:String(ev.id),
       googleEventKey:googleCalendarStableKey(calendarId,ev.id),
       googleCalendarId:calendarId,
       googleCalendarName:calendarName,
       googleUpdated:String(ev.updated||''),
       googleHtmlLink:String(ev.htmlLink||''),
-      source:GOOGLE_SYNC_SOURCE,
+      source,
       start,end,
       title:String(ev.summary||'Google Calendar appointment'),
-      who:'mum',
+      who:source===MAX_GOOGLE_SOURCE?'mine':'mum',
       category:'general',
       subcategory:'general',
-      colorKey:'coral',
+      colorKey:source===MAX_GOOGLE_SOURCE?'auto':'coral',
       notes:noteParts.filter(Boolean).join('\n'),
       googleNotes:noteParts.filter(Boolean).join('\n'),
       flag:false,
@@ -2576,7 +2586,10 @@ function disconnectMumGoogleCalendar(){
   persistGoogleSessionToken('',0);
   clearInterval(googleAutoSyncTimer);
   googleAutoSyncTimer=null;
-  if(token&&window.google?.accounts?.oauth2?.revoke){
+  // A shared Google account can serve both independent read-only lanes. Do not revoke
+  // the grant used by the still-connected personal calendar.
+  const sameAccount=meta.maxGoogleCalendar?.connected&&String(meta.maxGoogleCalendar.accountId||'').toLowerCase()===String(meta.googleCalendar?.accountEmail||'').toLowerCase();
+  if(token&&!sameAccount&&window.google?.accounts?.oauth2?.revoke){
     try{google.accounts.oauth2.revoke(token,()=>{});}catch(e){}
   }
   meta.googleCalendar={...(meta.googleCalendar||{}),connected:false};
@@ -2613,6 +2626,212 @@ window.addEventListener('focus',()=>{
     }
   }).catch(()=>{});
 });
+
+
+/* Personal Google Calendar read-only sync. Separate account selection, session
+   authorization and persistence from Mum. No live event data is shipped in code. */
+function updateMaxCalendarStatus(message){
+  const el=document.getElementById('maxCalendarStatus');
+  if(!el)return;
+  const cfg=meta.maxGoogleCalendar||{};
+  if(message){el.textContent=message;return;}
+  if(!cfg.connected){el.textContent='My Google Calendar: not connected';return;}
+  if(!getMaxGoogleToken()){
+    el.textContent='Your imported appointments are saved · reconnect My Google Calendar to resume syncing';return;
+  }
+  if(cfg.lastError){el.textContent='My Google Calendar: '+cfg.lastError;return;}
+  el.textContent='✓ My Google Calendar connected · '+cfg.accountId+
+    (cfg.lastSync?' · Last sync '+new Date(cfg.lastSync).toLocaleString():'');
+}
+function persistMaxGoogleToken(token,expiry){
+  maxGoogleToken=token||'';maxGoogleTokenExpiry=Number(expiry)||0;
+  try{
+    if(token) sessionStorage.setItem(MAX_GOOGLE_TOKEN_SESSION_KEY,JSON.stringify({token,expiry:maxGoogleTokenExpiry}));
+    else sessionStorage.removeItem(MAX_GOOGLE_TOKEN_SESSION_KEY);
+  }catch(_){}
+}
+function getMaxGoogleToken(){
+  if(maxGoogleToken&&maxGoogleTokenExpiry>Date.now())return maxGoogleToken;
+  try{
+    const p=JSON.parse(sessionStorage.getItem(MAX_GOOGLE_TOKEN_SESSION_KEY)||'null');
+    if(p?.token&&Number(p.expiry)>Date.now()){
+      maxGoogleToken=p.token;maxGoogleTokenExpiry=Number(p.expiry);return maxGoogleToken;
+    }
+  }catch(_){}
+  persistMaxGoogleToken('',0);return '';
+}
+function openMaxGoogleCalendarBridge(){
+  document.getElementById('menuModal').classList.remove('open');
+  const url=new URL(GOOGLE_CALENDAR_BRIDGE_URL);url.searchParams.set('mode','mine');
+  updateMaxCalendarStatus('Opening your Google Calendar sign-in…');
+  // Use the same app tab: the return path consumes the one-time token exactly once.
+  window.location.assign(url.href);
+}
+async function fetchMaxGoogleCalendarEvents(accessToken,expectedId='',knownPrimary=null){
+  const primary=knownPrimary||PlannerCore.selectOwnPrimaryCalendar(
+    await fetchGoogleCalendarList(accessToken),expectedId,MUM_GOOGLE_EMAIL);
+  const items=[];
+  const now=new Date(),min=new Date(now),max=new Date(now);
+  min.setDate(min.getDate()-120);min.setHours(0,0,0,0);
+  max.setDate(max.getDate()+365);max.setHours(23,59,59,999);
+  let pageToken='';
+  do{
+    const params=new URLSearchParams({
+      timeMin:min.toISOString(),timeMax:max.toISOString(),singleEvents:'true',
+      showDeleted:'true',orderBy:'startTime',maxResults:'2500',
+      fields:'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink)'
+    });
+    if(pageToken)params.set('pageToken',pageToken);
+    const res=await fetchPlannerApi('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(primary.id)+'/events?'+params.toString(),{
+      cache:'no-store',headers:{Authorization:'Bearer '+accessToken}
+    });
+    if(res.status===401) throw Object.assign(new Error('Google Calendar authorization expired. Reconnect My Google Calendar.'),{code:401});
+    if(!res.ok) throw new Error('Your Google Calendar could not be read ('+res.status+'). Existing appointments were kept.');
+    const json=await res.json();
+    if(!Array.isArray(json.items)) throw new Error('Incomplete Google Calendar response. Existing appointments were kept.');
+    items.push(...json.items.map(ev=>({...ev,_calendarId:primary.id,_calendarSummary:primary.summary||''})));
+    pageToken=json.nextPageToken||'';
+  }while(pageToken);
+  return {items,calendars:[{id:primary.id,summary:primary.summary||'',primary:true}],minKey:localIsoDateFromDate(min),maxKey:localIsoDateFromDate(max),accountId:String(primary.id)};
+}
+function mergePersonalGoogleCalendar(result){
+  const pending=JSON.parse(JSON.stringify(data));
+  const linked=new Map(),localByMatch=new Map(),remoteByMatch=new Map(),existingKeys=new Set();
+  const match=(key,a)=>JSON.stringify([key,String(a.title||'').trim().toLowerCase(),String(a.start||a.time||''),String(a.end||'')]);
+  for(const [key,day] of Object.entries(pending)){
+    for(const a of day.appts||[]){
+      if(a.source===MAX_GOOGLE_SOURCE&&a.googleEventKey)existingKeys.add(a.googleEventKey);
+      if(a.who!=='mine'||a.googleEventId||PlannerCore.googleLinkage(a)||a.isDefault||a.isRecurring||a.isGeneratedWorkSupport||a.status==='cancelled')continue;
+      const k=match(key,a),entries=localByMatch.get(k)||[];entries.push(a);localByMatch.set(k,entries);
+    }
+  }
+  for(const event of result.items||[]){
+    const converted=googleEventToAppointment(event,MAX_GOOGLE_SOURCE);
+    if(!converted)continue;
+    const k=match(converted.key,converted.appt),entries=remoteByMatch.get(k)||[];
+    entries.push(converted);remoteByMatch.set(k,entries);
+  }
+  // Existing manually entered appointments are linked only if match is unique
+  // on both sides and exact in title, local date, time and lane.
+  for(const [key,entries] of remoteByMatch){
+    const matches=localByMatch.get(key)||[];
+    if(entries.length!==1||matches.length!==1)continue;
+    const converted=entries[0],local=matches[0];
+    if(existingKeys.has(converted.appt.googleEventKey))continue;
+    local.source=MAX_GOOGLE_SOURCE;
+    const appt=converted.appt;
+    for(const field of ['googleEventId','googleEventKey','googleCalendarId','googleCalendarName']) local[field]=appt[field];
+    local.googleLocalOverrides={...(local.googleLocalOverrides||{}),notes:!!local.notes};
+    linked.set(appt.googleEventKey,local.id);
+  }
+  const merged=PlannerCore.mergeGoogleCalendar(pending,result,event=>{
+    const converted=googleEventToAppointment(event,MAX_GOOGLE_SOURCE);
+    if(converted&&linked.has(converted.appt.googleEventKey))converted.appt.id=linked.get(converted.appt.googleEventKey);
+    return converted;
+  },new Date().toISOString(),MAX_GOOGLE_SOURCE);
+  return {...merged,linked:linked.size};
+}
+function applyMaxGoogleCalendarEvents(result){
+  const expected=meta.maxGoogleCalendar?.accountId||'';
+  if(!result.accountId||result.accountId.toLowerCase()===MUM_GOOGLE_EMAIL.toLowerCase()||
+     (expected&&expected.toLowerCase()!==result.accountId.toLowerCase())||
+     result.calendars?.length!==1||result.calendars[0].id!==result.accountId)
+    throw new Error('Unexpected Google account. Existing appointments were kept.');
+  const merged=mergePersonalGoogleCalendar(result);
+  data=merged.data;
+  meta={...meta,maxGoogleCalendar:{...(meta.maxGoogleCalendar||{}),connected:true,accountId:result.accountId,
+    lastSync:new Date().toISOString(),lastError:'',imported:merged.imported,linked:merged.linked,updated:merged.updated,missing:merged.missing,total:merged.total}};
+  const saved=save();render();updateMaxCalendarStatus();
+  if(!saved)throw new Error('Your calendar was read, but saving on this device failed. Download a recovery backup before closing.');
+  return merged.total;
+}
+async function syncMaxGoogleCalendar({interactive=false}={}){
+  if(maxGoogleSyncInProgress||maxGoogleHandoffInProgress)return;
+  if(!meta.maxGoogleCalendar?.connected){
+    if(interactive)alert('Connect My Google Calendar first.');
+    updateMaxCalendarStatus();return;
+  }
+  const token=getMaxGoogleToken();
+  if(!token){updateMaxCalendarStatus();if(interactive)alert('Reconnect My Google Calendar to resume syncing.');return;}
+  const generation=maxGoogleGeneration;
+  maxGoogleSyncInProgress=true;updateMaxCalendarStatus('My Google Calendar: syncing…');
+  try{
+    const result=await fetchMaxGoogleCalendarEvents(token,meta.maxGoogleCalendar.accountId);
+    if(generation!==maxGoogleGeneration||!meta.maxGoogleCalendar?.connected)return;
+    return applyMaxGoogleCalendarEvents(result);
+  }catch(e){
+    if(generation!==maxGoogleGeneration)return;
+    if(e?.code===401)persistMaxGoogleToken('',0);
+    meta.maxGoogleCalendar={...(meta.maxGoogleCalendar||{}),lastError:String(e?.message||e)};
+    persistPlannerLocal();updateMaxCalendarStatus();
+    if(interactive)alert(e.message||'My Google Calendar sync failed.');
+    throw e;
+  }finally{maxGoogleSyncInProgress=false;}
+}
+async function consumeMaxGoogleCalendarHandoff(){
+  if(maxGoogleHandoffInProgress)return false;
+  let raw='';
+  try{
+    raw=sessionStorage.getItem(MAX_GOOGLE_HANDOFF_KEY)||'';
+    if(raw)sessionStorage.removeItem(MAX_GOOGLE_HANDOFF_KEY);
+  }catch(_){return false;}
+  if(!raw)return false;
+  maxGoogleHandoffInProgress=true;
+  const generation=++maxGoogleGeneration;
+  try{
+    const payload=JSON.parse(raw);
+    const token=String(payload?.token||''),expiry=Number(payload?.expiry||0);
+    if(!token||expiry<=Date.now())throw new Error('Google Calendar authorization expired before Planner received it.');
+    const expected=meta.maxGoogleCalendar?.accountId||'';
+    const primary=PlannerCore.selectOwnPrimaryCalendar(await fetchGoogleCalendarList(token),expected,MUM_GOOGLE_EMAIL);
+    if(!expected&&!confirm('Connect the primary Google Calendar for '+primary.id+' as your own appointments? Access is read-only.')){
+      updateMaxCalendarStatus();return false;
+    }
+    const result=await fetchMaxGoogleCalendarEvents(token,expected,primary);
+    if(generation!==maxGoogleGeneration)return false;
+    persistMaxGoogleToken(token,expiry);
+    const total=applyMaxGoogleCalendarEvents(result);
+    startAutomaticMaxCalendarSync();
+    alert('My Google Calendar connected. '+total+' events read. Existing planner entries have been kept.');
+    return true;
+  }catch(e){
+    if(generation!==maxGoogleGeneration)return false;
+    if(e?.code===401)persistMaxGoogleToken('',0);
+    updateMaxCalendarStatus('My Google Calendar: '+(e.message||'connection failed'));
+    alert(e.message||'My Google Calendar connection failed.');return false;
+  }finally{maxGoogleHandoffInProgress=false;}
+}
+function disconnectMaxGoogleCalendar(){
+  ++maxGoogleGeneration;
+  persistMaxGoogleToken('',0);
+  clearInterval(maxGoogleSyncTimer);maxGoogleSyncTimer=null;
+  // Do not revoke the shared OAuth grant; it may still be used by Mum's lane.
+  meta.maxGoogleCalendar={...(meta.maxGoogleCalendar||{}),connected:false,lastError:''};
+  save();updateMaxCalendarStatus('My Google Calendar: disconnected · imported appointments kept');
+}
+function startAutomaticMaxCalendarSync(){
+  clearInterval(maxGoogleSyncTimer);maxGoogleSyncTimer=null;
+  if(!meta.maxGoogleCalendar?.connected)return;
+  maxGoogleSyncTimer=setInterval(()=>{
+    if(document.visibilityState==='visible')syncMaxGoogleCalendar().catch(()=>{});
+  },5*60*1000);
+}
+function resumeMaxGoogleCalendar(){
+  consumeMaxGoogleCalendarHandoff().then(consumed=>{
+    if(!consumed&&meta.maxGoogleCalendar?.connected)syncMaxGoogleCalendar().catch(()=>{});
+  }).catch(()=>{});
+}
+function initializeMaxGoogleCalendar(){
+  try{
+    const channel=new BroadcastChannel(MAX_GOOGLE_AUTH_CHANNEL);
+    channel.onmessage=resumeMaxGoogleCalendar;
+  }catch(_){}
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible')resumeMaxGoogleCalendar();
+  });
+  window.addEventListener('focus',resumeMaxGoogleCalendar);
+  startAutomaticMaxCalendarSync();resumeMaxGoogleCalendar();updateMaxCalendarStatus();
+}
 
 function render(){
   syncStickyHeaderOffset();
@@ -3408,7 +3627,7 @@ dayEl.addEventListener('touchstart',e=>{touchX=e.touches[0].clientX;touchY=e.tou
 dayEl.addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-touchX,dy=e.changedTouches[0].clientY-touchY;if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){current.setDate(current.getDate()+(dx<0?1:-1));render();}},{passive:true});
 
 // Menu
-document.getElementById('menuBtn').onclick=()=>{updateGoogleCalendarStatus();updateDriveBackupStatus();document.getElementById('menuModal').classList.add('open');prepareDriveSignIn().catch(()=>{});};
+document.getElementById('menuBtn').onclick=()=>{updateGoogleCalendarStatus();updateMaxCalendarStatus();updateDriveBackupStatus();document.getElementById('menuModal').classList.add('open');prepareDriveSignIn().catch(()=>{});};
 document.getElementById('menuClose').onclick=()=>document.getElementById('menuModal').classList.remove('open');
 document.getElementById('printWeekBtn').onclick=openPrintPreview;
 document.getElementById('backupBtn').onclick=()=>{exportBackup();document.getElementById('menuModal').classList.remove('open');};
@@ -3429,6 +3648,9 @@ document.getElementById('googleChooseExistingBtn').onclick=()=>{
 };
 document.getElementById('googleCalendarSyncBtn').onclick=()=>syncMumGoogleCalendar({interactive:true}).catch(()=>{});
 document.getElementById('googleCalendarDisconnectBtn').onclick=()=>disconnectMumGoogleCalendar();
+document.getElementById('maxCalendarConnectBtn').onclick=openMaxGoogleCalendarBridge;
+document.getElementById('maxCalendarSyncBtn').onclick=()=>syncMaxGoogleCalendar({interactive:true}).catch(()=>{});
+document.getElementById('maxCalendarDisconnectBtn').onclick=disconnectMaxGoogleCalendar;
 document.getElementById('driveBackupConnectBtn').onclick=()=>enableDriveBackup();
 document.getElementById('driveBackupNowBtn').onclick=()=>manualDriveBackup();
 document.getElementById('driveBackupDisconnectBtn').onclick=()=>disconnectDriveBackup();
@@ -3529,6 +3751,7 @@ setTimeout(()=>{
   },1600);
 },450);
 setTimeout(scheduleAutomaticGoogleSync,900);
+setTimeout(initializeMaxGoogleCalendar,1100);
 setTimeout(resumeDriveBackupIfAuthorized,1050);
 runWhenIdle(()=>prepareDriveSignIn(),1600);
 </script>
