@@ -11,7 +11,8 @@
   };
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const hexBytes = hex => Uint8Array.from(hex.match(/.{2}/g), s => parseInt(s, 16));
-  async function refresh() {
+  const isConfigured=()=>/^[0-9a-f]{64}$/i.test(localStorage.getItem(KEY_STORAGE)||'');
+  async function refresh({force=false}={}) {
     if (busy || document.visibilityState === 'hidden') return;
     const hex = localStorage.getItem(KEY_STORAGE) || '';
     if (!/^[0-9a-f]{64}$/i.test(hex)) return;
@@ -25,7 +26,7 @@
       if (encrypted.version !== 1 || encrypted.cipher !== 'AES-256-GCM' ||
           !encrypted.iv || !encrypted.ciphertext || !encrypted.fingerprint)
         throw new Error('invalid encrypted feed');
-      if (encrypted.fingerprint === lastFingerprint) return;
+      if (!force && encrypted.fingerprint === lastFingerprint) return;
       const key = await crypto.subtle.importKey('raw', hexBytes(hex), {name:'AES-GCM'}, false, ['decrypt']);
       const plain = await crypto.subtle.decrypt(
         {name:'AES-GCM', iv:bytes(encrypted.iv)}, key, bytes(encrypted.ciphertext));
@@ -33,18 +34,21 @@
       if (payload.version !== 1 || payload.calendarId !== EMAIL ||
           !payload.range || !Array.isArray(payload.items)) throw new Error('calendar identity mismatch');
       const result = {
-        minKey:payload.range.minKey, maxKey:payload.range.maxKey,
+        minKey:payload.range.minKey, maxKey:payload.range.maxKey, capturedAt:payload.capturedAt||'',
         calendars:[{id:EMAIL, summary:EMAIL}],
         items:payload.items.map(ev => ({...ev, _calendarId:EMAIL, _calendarSummary:EMAIL}))
       };
-      const summary = window.MaxPlannerPrivateMumFeed.apply(result, encrypted.fingerprint);
+      const summary = window.MaxPlannerPrivateMumFeed.apply(result, encrypted.fingerprint,{force});
       lastFingerprint = encrypted.fingerprint;
+      if(summary.skippedStale){status('Private Mum sync: newer live calendar data kept.');return summary;}
       status('Private Mum sync active · ' + new Date().toLocaleString() +
              ' · ' + summary.imported + ' new · ' + summary.linked + ' existing linked');
+      return summary;
     } catch (_) {
       status('Private Mum sync: cannot read/decrypt feed. Existing appointments preserved. Check that the same key is in GitHub Actions secrets.');
     } finally {busy = false;}
   }
+  window.MaxPlannerMumPrivateSync=Object.freeze({isConfigured,refresh});
   function configure() {
     try {
       const current = localStorage.getItem(KEY_STORAGE) || '';

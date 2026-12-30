@@ -53,7 +53,7 @@ function environment(values={},fetcher=async()=>{throw new Error('Unexpected net
 }
 async function app(values={},fetcher){
   const env=environment(values,fetcher);
-  const expose=`\nreturn {getState:()=>({data,recurring,meta}),setState:value=>{data=value.data;recurring=value.recurring||[];meta=value.meta||{};},runStartupMaintenance,fetchGoogleCalendarEvents,applyGoogleCalendarEvents,fetchMaxGoogleCalendarEvents,applyMaxGoogleCalendarEvents,consumeMaxGoogleCalendarHandoff,syncMaxGoogleCalendar,disconnectMaxGoogleCalendar,setMaxGoogleToken:()=>persistMaxGoogleToken('max-test-token',Date.now()+3600000),saveAppointmentFromModal,openAppointmentModal,googleEventToAppointment,uploadDriveBackup,manualDriveBackup,ensureDriveTokenClient,driveBackupStatusInfo,setDriveToken:()=>persistDriveSessionToken('test-token',3600),setDate:value=>{current=value;},autoRolloverPendingTodos,mergedAppts,appointmentVisualClass,renderDay,renderWeek,renderMonth,buildPrintWeek};`;
+  const expose=`\nreturn {getState:()=>({data,recurring,meta}),setState:value=>{data=value.data;recurring=value.recurring||[];meta=value.meta||{};},runStartupMaintenance,fetchGoogleCalendarEvents,applyGoogleCalendarEvents,fetchMaxGoogleCalendarEvents,applyMaxGoogleCalendarEvents,consumeMaxGoogleCalendarHandoff,syncMaxGoogleCalendar,disconnectMaxGoogleCalendar,setMaxGoogleToken:()=>persistMaxGoogleToken('max-test-token',Date.now()+3600000),saveAppointmentFromModal,openAppointmentModal,googleEventToAppointment,manualMumCalendarSync,uploadDriveBackup,manualDriveBackup,ensureDriveTokenClient,driveBackupStatusInfo,setDriveToken:()=>persistDriveSessionToken('test-token',3600),setDate:value=>{current=value;},autoRolloverPendingTodos,mergedAppts,appointmentVisualClass,renderDay,renderWeek,renderMonth,buildPrintWeek};`;
   env.api=await vm.runInContext('(async()=>{'+main+expose+'})()',env.context);return env;
 }
 const existing=()=>({data:{'2026-10-12':{appts:[{id:'manual',title:'Appointment entered by Max',start:'11:00',end:'12:00',who:'mum',category:'health',notes:'Keep these details',status:'completed',flag:true,expenseLink:{id:'finance-1',amount:25},customReference:'from-user'},{id:'gpt',title:'Record entered through GPT',start:'18:00',end:'18:45',who:'work',notes:'Keep this too',status:'pending'}],todos:[{id:'todo-1',text:'User task',status:'pending'}],noteItems:[{id:'note-1',text:'User note'}]}},recurring:[{id:'custom-recurring',type:'reminder',title:'User recurring reminder',startDate:'2026-10-01',repeat:'weekly',who:'mum'}],meta:{disabledDefaults:['d1']}});
@@ -259,7 +259,7 @@ test('encrypted Mum feed links an existing manual appointment and preserves priv
 
 test('private feed forwards stable fingerprint for idempotent refresh after restart',()=>{
   const reader=fs.readFileSync(path.join(root,'mum-private-calendar.js'),'utf8');
-  assert.ok(reader.includes('MaxPlannerPrivateMumFeed.apply(result, encrypted.fingerprint)'));
+  assert.ok(reader.includes('MaxPlannerPrivateMumFeed.apply(result, encrypted.fingerprint,{force})'));
 });
 
 test('local Samsung rescue import preserves existing Mum edits, Google appointments, notes and shifts',async()=>{
@@ -1191,4 +1191,78 @@ test('day, week, month and print display accurate privacy labels and legacy plac
   assert.match(monthHtml,/Private appointment/);
   env.api.buildPrintWeek();
   assert.match(env.elements.get('printSheet').innerHTML,/Private appointment/);
+});
+
+test('fresh named Mum event clears legacy generated-title override without changing a real local label',async()=>{
+  const env=await app();const ev={...event(),summary:'Actual supplied title',description:'Authorized details'};
+  const key=env.api.googleEventToAppointment(ev).key;
+  const legacy={...appointment(),title:'Google Calendar appointment',notes:'',googleNotes:'',googleLocalOverrides:{title:true,notes:true},status:'completed'};
+  env.api.setState({data:{[key]:{appts:[legacy],todos:[],noteItems:[]}},recurring:[],meta:{}});
+  env.api.applyGoogleCalendarEvents(result([ev]));
+  const kept=env.api.getState().data[key].appts[0];
+  assert.equal(kept.title,ev.summary);assert.equal(kept.notes,ev.description);
+  assert.equal(kept.id,legacy.id);assert.equal(kept.status,'completed');
+  assert.equal(kept.googleLocalOverrides.title,undefined);
+});
+
+test('manual Mum sync refreshes the configured encrypted feed without live authentication',async()=>{
+  const env=await app();let called=0;
+  env.context.MaxPlannerMumPrivateSync={isConfigured:()=>true,refresh:async opts=>{assert.equal(opts.force,true);called++;return {imported:0,updated:1};}};
+  const response=await env.api.manualMumCalendarSync();
+  assert.equal(called,1);assert.equal(response.updated,1);assert.deepEqual(env.alerts,[]);
+});
+
+test('manual force repairs cached placeholders even if the feed fingerprint is already known',async()=>{
+  const env=await app(),mum='martina.orihuela@gmail.com';
+  const event={id:'test-id',_calendarId:mum,summary:'Shared appointment',start:{dateTime:'2026-10-26T10:00:00'},end:{dateTime:'2026-10-26T11:00:00'}};
+  const feed={items:[event],calendars:[{id:mum}],minKey:'2026-10-01',maxKey:'2027-10-01'};
+  const a=env.api.googleEventToAppointment(event).appt;
+  const placeholder={...a,title:'Google appointment (details unavailable)',googleDetailsState:'unavailable',googleLocalOverrides:{title:true}};
+  env.api.setState({data:{'2026-10-26':{appts:[placeholder],todos:[],noteItems:[]}},recurring:[],meta:{mumPrivateFeed:{fingerprint:'known'}}});
+  env.context.MaxPlannerPrivateMumFeed.apply(feed,'known',{force:true});
+  const kept=env.api.getState().data['2026-10-26'].appts;
+  assert.equal(kept.length,1);assert.equal(kept[0].title,event.summary);
+});
+
+test('stale encrypted data cannot replace a more recent authorized live read',async()=>{
+  const env=await app(),mum='martina.orihuela@gmail.com';
+  const event={id:'test-id',_calendarId:mum,summary:'Current title',start:{dateTime:'2026-10-26T10:00:00'},end:{dateTime:'2026-10-26T11:00:00'}};
+  const a=env.api.googleEventToAppointment(event).appt;
+  env.api.setState({data:{'2026-10-26':{appts:[a],todos:[],noteItems:[]}},recurring:[],meta:{googleCalendar:{lastSync:'2026-10-26T12:00:00Z'}}});
+  const hidden={...event,visibility:'private'};delete hidden.summary;
+  const feed={items:[hidden],calendars:[{id:mum}],minKey:'2026-10-01',maxKey:'2027-10-01',capturedAt:'2026-10-26T11:00:00Z'};
+  const skipped=env.context.MaxPlannerPrivateMumFeed.apply(feed,'old',{force:true});
+  assert.equal(skipped.skippedStale,true);assert.equal(env.api.getState().data['2026-10-26'].appts[0].title,'Current title');
+  env.context.MaxPlannerPrivateMumFeed.apply({...feed,capturedAt:'2026-10-26T13:00:00Z'},'new');
+  assert.equal(env.api.getState().data['2026-10-26'].appts[0].title,'Private appointment');
+});
+
+test('feed producer includes authorized visibility and encrypted capture time, never plaintext',async()=>{
+  const {spawnSync}=require('node:child_process'),os=require('node:os');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'planner-feed-test-'));
+  const producer=path.join(root,'scripts','build-mum-calendar-feed.cjs');
+  const harness=`
+    const assert=require('node:assert/strict'),fs=require('node:fs'),crypto=require('node:crypto');
+    process.env.GOOGLE_ACCESS_TOKEN='synthetic-token';process.env.MUM_CALENDAR_FEED_KEY='01'.repeat(32);
+    global.fetch=async url=>{
+      assert.match(new URL(url).searchParams.get('fields'),/visibility/);
+      return Response.json({items:[{id:'sample',summary:'Synthetic authorized title',visibility:'private'}]});
+    };
+    (async()=>{
+      await require(${JSON.stringify(producer)}).main();
+      const raw=fs.readFileSync('mum-calendar.enc.json','utf8');
+      assert.ok(!raw.includes('Synthetic authorized title'));
+      const e=JSON.parse(raw),bytes=Buffer.from(e.ciphertext,'base64');
+      const d=crypto.createDecipheriv('aes-256-gcm',Buffer.from(process.env.MUM_CALENDAR_FEED_KEY,'hex'),Buffer.from(e.iv,'base64'));
+      d.setAuthTag(bytes.subarray(-16));
+      const payload=JSON.parse(Buffer.concat([d.update(bytes.subarray(0,-16)),d.final()]).toString());
+      assert.equal(payload.items[0].summary,'Synthetic authorized title');
+      assert.equal(payload.items[0].visibility,'private');
+      assert.ok(Number.isFinite(Date.parse(payload.capturedAt)));
+      await require(${JSON.stringify(producer)}).main();
+      assert.equal(fs.readFileSync('mum-calendar.enc.json','utf8'),raw);
+    })().catch(e=>{console.error(e);process.exit(1);});
+  `;
+  try{const task=spawnSync(process.execPath,['-e',harness],{cwd:dir,encoding:'utf8'});assert.equal(task.status,0,task.stderr);}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

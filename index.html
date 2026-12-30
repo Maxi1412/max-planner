@@ -664,7 +664,7 @@ const SAFETY_BACKUP_KEY_V35='max-planner-safety-pre-manual-mum-google-login-2026
 const SAFETY_BACKUP_KEY_V36='max-planner-safety-pre-samsung-ics-import-2026-10-18';
 const SAFETY_BACKUP_KEY_V39='max-planner-safety-pre-roster-oct26-nov1-2026';
 const VERSION=53;
-const APP_BUILD='PWA 1.20.14';
+const APP_BUILD='PWA 1.20.15';
 const VISUAL_HOURS=[]; for(let h=8;h<=21;h++) VISUAL_HOURS.push(h);
 const TIME_OPTIONS=[''];
 for(let h=0;h<=23;h++) for(const m of [0,15,30,45]) TIME_OPTIONS.push(String(h).padStart(2,'0')+':'+String(m).padStart(2,'0'));
@@ -2381,8 +2381,14 @@ async function fetchGoogleCalendarEvents(accessToken){
 }
 // Separate encrypted-feed sync. Existing OAuth and Drive sync paths are unchanged.
 window.MaxPlannerPrivateMumFeed = Object.freeze({
-  apply(result, fingerprint){
-    if(meta.mumPrivateFeed?.fingerprint===fingerprint) return {imported:0,linked:0};
+  apply(result, fingerprint,{force=false}={}){
+    // A cached encrypted snapshot may predate a successful live read, including
+    // a sharing-permission change. Never overwrite newer authorized results.
+    const direct=Date.parse(meta.googleCalendar?.lastSync||'');
+    const captured=Date.parse(result?.capturedAt||'');
+    if(Number.isFinite(direct)&&Number.isFinite(captured)&&captured<direct)
+      return {imported:0,linked:0,skippedStale:true};
+    if(!force&&meta.mumPrivateFeed?.fingerprint===fingerprint) return {imported:0,linked:0};
     if(!result || !Array.isArray(result.items) ||
        result.calendars?.length!==1 ||
        result.calendars[0]?.id!==MUM_GOOGLE_EMAIL ||
@@ -2424,7 +2430,7 @@ window.MaxPlannerPrivateMumFeed = Object.freeze({
     });
     data=merged.data;
     meta.mumPrivateFeed={...(meta.mumPrivateFeed||{}),fingerprint,
-      lastSync:new Date().toISOString(),imported:merged.imported,
+      lastSync:new Date().toISOString(),capturedAt:result.capturedAt||'',imported:merged.imported,
       linked,updated:merged.updated,missing:merged.missing,total:merged.total};
     if(!save()) throw new Error('Private calendar merged in memory but device save failed. Export a recovery backup.');
     render();
@@ -3663,7 +3669,18 @@ document.getElementById('googleChooseExistingBtn').onclick=()=>{
   document.getElementById('googleAccountModal').classList.remove('open');
   openGoogleCalendarBrowserBridge({chooseAccount:true});
 };
-document.getElementById('googleCalendarSyncBtn').onclick=()=>syncMumGoogleCalendar({interactive:true}).catch(()=>{});
+async function manualMumCalendarSync(){
+  const feed=window.MaxPlannerMumPrivateSync;
+  // Prefer a live read if this device is authorized. Otherwise, the same
+  // button refreshes the encrypted feed without demanding an unrelated login.
+  if((googleAccessToken&&googleAccessTokenExpiry>Date.now())||restoreGoogleSessionToken()){
+    try{return await syncMumGoogleCalendar({interactive:!feed?.isConfigured()});}
+    catch(error){if(!feed?.isConfigured())return false;}
+  }
+  if(feed?.isConfigured())return feed.refresh({force:true});
+  return syncMumGoogleCalendar({interactive:true}).catch(()=>false);
+}
+document.getElementById('googleCalendarSyncBtn').onclick=()=>manualMumCalendarSync().catch(()=>{});
 document.getElementById('googleCalendarDisconnectBtn').onclick=()=>disconnectMumGoogleCalendar();
 document.getElementById('maxCalendarConnectBtn').onclick=openMaxGoogleCalendarBridge;
 document.getElementById('maxCalendarSyncBtn').onclick=()=>syncMaxGoogleCalendar({interactive:true}).catch(()=>{});

@@ -97,7 +97,14 @@
       }
       // Preserve existing distinct copies; never create another copy during sync.
       for(const entry of found){
-        const old=entry.appointment,overrides=old.googleLocalOverrides||{};
+        const old=entry.appointment,overrides={...(old.googleLocalOverrides||{})};
+        // Legacy imports treated even generated blank-title labels as local edits.
+        // When authorized details arrive, heal only a known generated placeholder.
+        const generatedPlaceholder=['Google Calendar appointment','Google appointment (details unavailable)','Private appointment'].includes(String(old.title||'').trim());
+        if(source==='google-calendar-mum'&&generatedPlaceholder&&converted.appt.googleDetailsState==='available'){
+          delete overrides.title;
+          if(!String(old.notes||'').trim()&&!String(old.googleNotes||'').trim()) delete overrides.notes;
+        }
         const merged={...old,...converted.appt,id:old.id||converted.appt.id,status:old.status||'pending',flag:!!old.flag,expenseLink:old.expenseLink||null};
         for(const field of ['who','category','subcategory','colorKey']) if(old[field]!==undefined) merged[field]=old[field];
         for(const field of ['title','start','end','notes']) if(overrides[field]) merged[field]=old[field];

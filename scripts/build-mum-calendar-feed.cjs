@@ -13,13 +13,14 @@ async function main() {
   const calendarId = 'martina.orihuela@gmail.com';
   const min = new Date(); min.setUTCDate(min.getUTCDate() - 120); min.setUTCHours(0, 0, 0, 0);
   const max = new Date(); max.setUTCDate(max.getUTCDate() + 365); max.setUTCHours(23, 59, 59, 999);
+  const capturedAt = new Date().toISOString();
   const events = [];
   let pageToken = '';
   do {
     const params = new URLSearchParams({
       timeMin: min.toISOString(), timeMax: max.toISOString(),
       singleEvents: 'true', showDeleted: 'true', maxResults: '2500',
-      fields: 'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink)'
+      fields: 'nextPageToken,items(id,status,summary,description,location,start,end,updated,htmlLink,visibility)'
     });
     if (pageToken) params.set('pageToken', pageToken);
     const url = 'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent(calendarId) + '/events?' + params;
@@ -32,13 +33,15 @@ async function main() {
   } while (pageToken);
   // Sort for stable HMAC. Private event details are encrypted below.
   events.sort((a, b) => String(a.id).localeCompare(String(b.id)));
-  const plain = JSON.stringify({
+  const payload = {
     version: 1,
     calendarId,
     range: {minKey: min.toISOString().slice(0, 10), maxKey: max.toISOString().slice(0, 10)},
     items: events
-  });
-  const fingerprint = crypto.createHmac('sha256', key).update(plain).digest('hex');
+  };
+  // Capture time is encrypted; changes-only fingerprint excludes the timestamp.
+  const fingerprint = crypto.createHmac('sha256', key).update(JSON.stringify(payload)).digest('hex');
+  const plain = JSON.stringify({...payload,capturedAt});
   const outputPath = 'mum-calendar.enc.json';
   if (fs.existsSync(outputPath)) {
     try {

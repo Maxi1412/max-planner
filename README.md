@@ -2,6 +2,12 @@
 
 Phone-first calendar PWA for Max and Mum. Published from `main` through GitHub Pages.
 
+## PWA 1.20.15 — Mum calendar refresh recovery
+
+- The manual Mum sync button refreshes the encrypted feed if a live Google connection is not active. Reopening the app or its existing five-minute background refresh also retrieves new encrypted data.
+- Newly authorized titles replace known generated empty-title placeholders, even on legacy locally linked appointments; real custom titles, notes, times, status and IDs remain preserved.
+- An older encrypted snapshot cannot overwrite a more recent successful live Google read. The producer includes event visibility and an encrypted snapshot capture time. No raw calendar event data is committed.
+
 ## PWA 1.20.14 — shared calendar details
 
 - A shared Google Calendar with read-only permissions may return private events with the time but no title or description. Verified privacy restrictions are shown as **Private appointment**, with a short explanation. Missing titles without a verified privacy restriction are separately labelled **Google appointment (details unavailable)**.
